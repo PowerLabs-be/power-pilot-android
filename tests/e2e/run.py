@@ -159,7 +159,7 @@ def main(apk: str, folder: str = str(ROOT / "out/e2e")) -> None:
     """Run the test."""
     shutil.rmtree(folder, ignore_errors=True)
     Path(folder).mkdir(parents=True)
-    phone = Phone(PINS["application_id"], Path(folder))
+    phone = Phone(PINS["application_id"], NAME, Path(folder))
     server = Server()
     try:
         server.start()

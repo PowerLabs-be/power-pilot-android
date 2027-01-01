@@ -37,7 +37,7 @@ jobs:
         run: python3 transform/fetch.py work/app
       - name: Apply the layer
         run: python3 transform/apply.py work/app
-      - name: Look for names, links and logos that are left
+      - name: Look for names, links, logos and colors that are left
         run: python3 transform/gate.py source work/app
 
   build:

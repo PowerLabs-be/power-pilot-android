@@ -15,6 +15,7 @@ import sys
 
 sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent)]
 
+import colors
 import images
 import pins
 import texts
@@ -306,7 +307,7 @@ def clean_manifest(tree: Tree) -> None:
 
 
 def set_brand(tree: Tree, values: dict) -> None:
-    """Show our name and our colors where the code has them."""
+    """Show our name and the color of our logo where the code has them."""
     name = values["name"]
     # The check of the connection reads the name of the server. Official servers
     # keep working too.
@@ -326,12 +327,14 @@ def set_brand(tree: Tree, values: dict) -> None:
         "/homeassistant_companion_log_",
         f"/{re.sub(r'[^a-z0-9]+', '_', name.lower())}_log_",
     )
-    # The circle behind our logo while the app searches for a server, and a hint
+    # The circle behind our logo while the app searches for a server, and a hint.
+    # Then the dots around that circle.
     tree.sub(
         f"{COMMON}/common/compose/theme/HAColors.kt",
         "    val Blue = Color(0xFF18BCF2)\n",
         f"    val Blue = Color(0xFF{TEAL})\n",
     )
+    tree.sub("app/src/main/res/drawable/dots.xml", "18BCF2", TEAL, 2)
     # White behind our icon. The icon of the voice assistant is white itself, so
     # that one gets a color of its own.
     color = '    <color name="colorLauncherBackground">'
@@ -346,6 +349,13 @@ def set_brand(tree: Tree, values: dict) -> None:
         "@color/colorLauncherBackground",
         "@color/colorAssistLauncherBackground",
     )
+
+
+def set_colors(tree: Tree) -> None:
+    """Make everything teal that is still blue."""
+    for file, counts in colors.FILES.items():
+        for old, count in counts.items():
+            tree.sub(file, old, colors.TEAL_FOR[old], count)
 
 
 def add_files(tree: Tree, values: dict) -> None:
@@ -392,7 +402,7 @@ def main(root: str) -> None:
     values = pins.read()
     summary = []
     # An error does not stop it at once, so that one run shows all of them. The
-    # images come first, because an edit changes one.
+    # images come first, because some edits change one.
     try:
         summary.append(images.apply(tree.root))
     except images.ImageError as err:
@@ -401,6 +411,7 @@ def main(root: str) -> None:
     set_addresses(tree, values)
     clean_manifest(tree)
     set_brand(tree, values)
+    set_colors(tree)  # After set_brand(), that gives one blue the teal of the logo
     add_files(tree, values)
     try:
         summary += texts.apply(tree.root, values)

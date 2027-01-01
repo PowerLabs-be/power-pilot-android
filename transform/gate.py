@@ -4,7 +4,9 @@ gate.py source <dir>                    the source after apply.py
 gate.py apk <file.apk> --aapt2 <path>   the finished app
 
 The edits handle what they know. This looks at the result without knowing the
-edits, so it also finds a name, a link or a logo that is new in a release.
+edits, so it also finds a name, a link or a logo that is new in a release. For
+colors it uses the table in colors.py: it finds those in a new place, but not a new
+shade of blue.
 """
 
 from collections.abc import Iterator
@@ -17,6 +19,7 @@ import sys
 sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent)]
 
 import apk
+import colors
 import images
 import pins
 import texts
@@ -195,6 +198,12 @@ def check_images(files: dict[str, bytes]) -> Iterator[str]:
             yield f"our image is missing: {name}"
 
 
+def check_colors(name: str, found: set[str]) -> Iterator[str]:
+    """Find the blue of Home Assistant in one file."""
+    if blue := sorted(found & {old.upper() for old in colors.TEAL_FOR}):
+        yield f"{name} still has the blue of Home Assistant: {', '.join(blue)}"
+
+
 def check_manifest(elements: list, app_id: str) -> Iterator[str]:
     """Check what the app tells Android about itself."""
     for tag, values in elements:
@@ -247,6 +256,12 @@ def kotlin_strings(source: str) -> Iterator[str]:
         yield from filter(None, re.split(r"\$\{[^}]*\}|\$\w+", text))
 
 
+def source_colors(source: str) -> set[str]:
+    """Return the colors in code or XML, such as 0xFF03A9F4 and #03A9F4."""
+    color = r"(?i)(?:#|0x)(?:[0-9a-f]{2})?([0-9a-f]{6})(?![0-9a-f])"
+    return {found.upper() for found in re.findall(color, source)}
+
+
 def source_manifest(text: str) -> list[tuple[str, dict[str, str]]]:
     """Return the elements of a manifest, without what the build removes."""
     text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
@@ -275,6 +290,10 @@ def check_source(root: Path) -> Iterator[str]:
         for file in sorted((root / folder).rglob("*.xml")):
             if not file.parent.name.startswith("values"):
                 strings.update(re.findall(r'="([^"]+)"', file.read_text("utf-8")))
+        for file in sorted((root / folder).rglob("*")):
+            if file.suffix in (".kt", ".xml"):
+                found_colors = source_colors(file.read_text("utf-8"))
+                yield from check_colors(str(file.relative_to(root)), found_colors)
     print(f"found {len(found)} texts and {len(strings)} strings in the code")
     yield from check_code(strings)
     yield from check_images(images.find(root))
@@ -365,6 +384,8 @@ def check_apk(file: Path, aapt2: str) -> Iterator[str]:
             and name.endswith((".xml", ".png", ".webp", ".jpg", ".gif", ".svg"))
         }
     )
+    for name, found_colors in app.colors():
+        yield from check_colors(name, found_colors)
     for name in names:
         if name.endswith((".json", ".html", ".txt")) and name != licences:
             text = app.zip.read(name).decode("utf-8", "replace")

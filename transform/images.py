@@ -194,8 +194,9 @@ def apply(root: Path) -> str:
     ]
     if wrong:
         raise ImageError(
-            "\n  ".join(wrong) + "\nLook at them. With a logo or the name: add ours to "
-            "images/draw.py. Then: transform/images.py --seen <official tree>"
+            "\n  ".join(wrong)
+            + "\nLook at them. With a logo, the name or the blue: add ours "
+            "to images/draw.py. Then: transform/images.py --seen <official tree>"
         )
     for name, data in ours.items():
         (root / name).write_bytes(data)

@@ -26,9 +26,10 @@ class Item:
 class Phone:
     """A phone with our app."""
 
-    def __init__(self, app: str, folder: Path) -> None:
-        """Screenshots and logs go to the folder."""
+    def __init__(self, app: str, name: str, folder: Path) -> None:
+        """Screenshots and logs go to the folder. The name is the one below the icon."""
         self.app = app
+        self.name = name
         self.folder = folder
         self.count = 0
 
@@ -83,7 +84,20 @@ class Phone:
             texts = [node.get(name) for name in ("text", "content-desc", "hint")]
             texts = [text for text in texts if text]
             items.append(Item(texts, (left + right) // 2, (top + bottom) // 2))
-        return items
+        return self.without_hang(items)
+
+    def without_hang(self, items: list[Item]) -> list[Item]:
+        """Tap away the message that another app hangs, a slow emulator has those.
+
+        One about our own app stays, and check_running() stops the test.
+        """
+        texts = {text: item for item in items for text in item.texts}
+        hangs = [text for text in texts if text.endswith("isn't responding")]
+        if not hangs or "Wait" not in texts or hangs[0].startswith(self.name):
+            return items
+        print(f"note  tapped away: {hangs[0]}", flush=True)
+        self.shell(f"input tap {texts['Wait'].x} {texts['Wait'].y}")
+        return []
 
     def find(self, pattern: str) -> Item | None:
         """Return the first item with a text, upper and lower case are the same."""

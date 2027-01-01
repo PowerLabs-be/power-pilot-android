@@ -36,8 +36,6 @@ OLD_NAMES = re.compile(
 ALLOWED = (
     # The welcome says what we are based on
     "based on Home Assistant, the open source home automation",
-    # The login page is not in the app. Its text is in power-pilot-frontend
-    "the Home Assistant Companion app for Android",
 )
 
 

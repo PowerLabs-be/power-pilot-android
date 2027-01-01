@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 # The version to test with. Raise it now and then, with the ones customers have
-VERSION = "2026.12.4.4"
+VERSION = "2026.12.4.5"
 MACHINES = {"x86_64": "qemux86-64", "aarch64": "qemuarm-64", "arm64": "qemuarm-64"}
 NAME = "power-pilot-android-test"
 URL = "http://127.0.0.1:8123"

@@ -1,0 +1,14 @@
+# Only the actions. The versions of the app and its libraries come from the official
+# release in pins.json.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # A bad release is often withdrawn within days
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

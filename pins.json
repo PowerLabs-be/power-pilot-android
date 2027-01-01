@@ -1,0 +1,18 @@
+{
+  "upstream": "2026.12.3",
+  "rebuild": 1,
+  "name": "Power Pilot",
+  "application_id": "be.powerlabs.powerpilot",
+  "test_id_suffix": ".test",
+  "test_name_suffix": " Test",
+  "site_url": "https://github.com/PowerLabs-be",
+  "push_url": "https://push.invalid/api/sendPush/android/v1",
+  "rate_limit_url": "https://push.invalid/api/checkRateLimits",
+  "commit": "b1efb88d7d66d0c02684c91d579aedc9240b3025",
+  "upstream_version_code": 26808,
+  "sha256": {
+    "strings.zip": "b3ce1c1fc3c606ca9afc1b3114b45aa2939c2b3e5861c1a685e5f6fb1d3446c6",
+    "locales_config.xml": "b431274afca9be67fc22adabd265c913737fc1beeb9ae73823b0e1fc50f09151",
+    "version_code.txt": "aa0d34da2d0fa8712321a0937effd46300655bf60ec6647c1a6db758895b4eec"
+  }
+}

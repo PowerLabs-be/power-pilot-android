@@ -1,0 +1,19 @@
+Power Pilot for Android
+Copyright 2027 Power Labs
+
+This product is based on the official Home Assistant app for Android, Copyright
+The Home Assistant Authors, licensed under the Apache License, Version 2.0 (see
+LICENSE.md). The exact version is in pins.json.
+https://github.com/home-assistant/android
+
+Modified by Power Labs. The changes are the files in transform/ and images/ of
+https://github.com/PowerLabs-be/power-pilot-android, which are applied to the
+official source during the build:
+- the application id, the product name, the icons and the texts are changed
+- links for support, privacy and release notes go to Power Labs
+- notifications and crash reports never go to servers of Home Assistant
+- health data, the list of all apps and Android Auto are left out
+- the loading screen is another one
+
+Power Pilot is not affiliated with or endorsed by the Open Home Foundation, the
+Home Assistant project or Nabu Casa. Home Assistant is a trademark of its owner.

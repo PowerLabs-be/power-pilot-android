@@ -1,0 +1,170 @@
+"""Use an Android phone or emulator like a person does: look, tap and type.
+
+Only needs adb. What is on the screen comes from Android's own tool for testing,
+the same information that a screen reader gets. So it also sees web pages.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import subprocess
+import time
+from xml.etree import ElementTree
+
+SCREEN = "/data/local/tmp/screen.xml"
+
+
+@dataclass
+class Item:
+    """Something on the screen."""
+
+    texts: list[str]
+    x: int
+    y: int
+
+
+class Phone:
+    """A phone with our app."""
+
+    def __init__(self, app: str, folder: Path) -> None:
+        """Screenshots and logs go to the folder."""
+        self.app = app
+        self.folder = folder
+        self.count = 0
+
+    def adb(self, *args: str, timeout: int = 60) -> bytes:
+        """Run adb and return what it prints."""
+        return subprocess.run(
+            ["adb", *args],
+            capture_output=True,
+            check=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        ).stdout
+
+    def shell(self, command: str, timeout: int = 60) -> str:
+        """Run a command on the phone."""
+        return self.adb("shell", command, timeout=timeout).decode()
+
+    def prepare(self, apk: Path) -> None:
+        """Install the app as new, and remove what gets in the way of a test."""
+        self.adb("wait-for-device")
+        if self.app in self.shell("pm list packages"):
+            self.adb("uninstall", self.app)
+        self.adb("install", str(apk), timeout=300)
+        for kind in ("window_animation", "transition_animation", "animator_duration"):
+            self.shell(f"settings put global {kind}_scale 0")
+        # Other apps can be slow on an emulator. A message about that covers ours.
+        self.shell("settings put global hide_error_dialogs 1")
+        self.shell("cmd statusbar collapse")
+        self.adb("logcat", "-G", "16M")
+        self.adb("logcat", "-b", "all", "-c")
+
+    def start(self) -> None:
+        """Open the app with its icon."""
+        icon = f"-c android.intent.category.LAUNCHER {self.app}"
+        found = self.shell(f"cmd package resolve-activity --brief {icon}")
+        self.shell(f"am start -W -n {found.split()[-1]}")
+
+    def stop(self) -> None:
+        """Stop the app, like Android does when it needs the memory."""
+        self.shell(f"am force-stop {self.app}")
+
+    def items(self) -> list[Item]:
+        """Return what is on the screen now, or nothing while it is moving."""
+        try:
+            self.shell(f"rm -f {SCREEN}; uiautomator dump {SCREEN}", timeout=30)
+            tree = ElementTree.fromstring(self.adb("exec-out", "cat", SCREEN))
+        except (subprocess.SubprocessError, ElementTree.ParseError):
+            return []
+        items = []
+        for node in tree.iter("node"):
+            left, top, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
+            texts = [node.get(name) for name in ("text", "content-desc", "hint")]
+            texts = [text for text in texts if text]
+            items.append(Item(texts, (left + right) // 2, (top + bottom) // 2))
+        return items
+
+    def find(self, pattern: str) -> Item | None:
+        """Return the first item with a text, upper and lower case are the same."""
+        for item in self.items():
+            if any(re.fullmatch(pattern, text, re.I | re.S) for text in item.texts):
+                return item
+        return None
+
+    def wait(self, pattern: str, seconds: int = 60) -> Item:
+        """Wait for a text."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if item := self.find(pattern):
+                return item
+            self.check_running()
+            time.sleep(1)
+        raise SystemExit(f"FAILED: no '{pattern}' on the screen after {seconds} s")
+
+    def tap(self, pattern: str, then: str, seconds: int = 60) -> None:
+        """Tap on a text until another one appears. A busy phone can miss a tap."""
+        end = time.monotonic() + seconds
+        self.wait(pattern, seconds)
+        while time.monotonic() < end:
+            if item := self.find(pattern):
+                self.shell(f"input tap {item.x} {item.y}")
+            for _ in range(5):
+                time.sleep(1)
+                if self.find(then):
+                    return
+            self.check_running()
+        raise SystemExit(f"FAILED: '{pattern}' did not lead to '{then}'")
+
+    def fill(self, pattern: str, text: str) -> None:
+        """Type in a field. Only for text without spaces and quotes."""
+        item = self.wait(pattern)
+        self.shell(f"input tap {item.x} {item.y}")
+        time.sleep(2)
+        self.shell(f"input text '{text}'")
+        time.sleep(1)
+        # The keyboard can cover the next button
+        if "mInputShown=true" in self.shell("dumpsys input_method"):
+            self.key("BACK")
+            time.sleep(1)
+
+    def key(self, name: str) -> None:
+        """Press a key, such as ENTER or BACK."""
+        self.shell(f"input keyevent KEYCODE_{name}")
+
+    def scroll(self) -> None:
+        """Scroll down, about half of the screen."""
+        width, height = map(
+            int, re.findall(r"(\d+)x(\d+)", self.shell("wm size"))[-1]
+        )
+        x = width // 2
+        self.shell(f"input swipe {x} {height * 3 // 4} {x} {height // 4} 600")
+        time.sleep(1)
+
+    def picture(self, name: str) -> list[str]:
+        """Save the screen as a picture and as text, return its texts."""
+        self.count += 1
+        file = self.folder / f"{self.count:02}-{name}"
+        file.with_suffix(".png").write_bytes(self.adb("exec-out", "screencap", "-p"))
+        for _ in range(10):
+            if texts := [text for item in self.items() for text in item.texts]:
+                break
+        file.with_suffix(".txt").write_text("\n".join(texts) + "\n", encoding="utf-8")
+        return texts
+
+    def check_running(self) -> None:
+        """Stop when the app has crashed or hangs."""
+        crashes = self.adb("logcat", "-b", "crash", "-d").decode(errors="replace")
+        system = self.adb("logcat", "-b", "system", "-d").decode(errors="replace")
+        if self.app in crashes or f"ANR in {self.app}" in system:
+            raise SystemExit(f"FAILED: the app crashed or hangs\n{crashes[-4000:]}")
+
+    def notifications(self) -> str:
+        """Return all notifications on the phone, with their texts."""
+        return self.shell("dumpsys notification --noredact")
+
+    def save_log(self) -> None:
+        """Save the log of Android."""
+        (self.folder / "logcat.txt").write_bytes(
+            self.adb("logcat", "-b", "all", "-d", timeout=120)
+        )

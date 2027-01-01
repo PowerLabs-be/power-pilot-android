@@ -1,0 +1,120 @@
+# Power Pilot for Android
+
+Power Pilot for Android is the official Home Assistant app plus a thin layer. This repository holds only that layer, not the source of the app: GitHub gets the official source, applies the layer and builds the app.
+
+Based on Home Assistant (Apache-2.0). Not affiliated with or endorsed by the Open Home Foundation or Nabu Casa, see [NOTICE](NOTICE).
+
+**This is a test app.** It is called "Power Pilot Test" and installs next to the official app. It is not in a store.
+
+## Install it on a phone
+
+1. Open [Actions > Build](https://github.com/PowerLabs-be/power-pilot-android/actions/workflows/build.yml?query=branch%3Amain) in the browser of the phone and log in to GitHub. The app of GitHub can't download this.
+2. Open the newest green run. At the bottom, under "Artifacts", is `Power-Pilot-Test-<version>.apk`. It stays there for 14 days. After that, choose **Run workflow** for a new one.
+3. Open the downloaded file. Android asks if the browser may install apps: allow it. Google may warn about an unknown app.
+4. Open "Power Pilot Test", choose your server and log in. Say yes to notifications.
+
+For an update, install the new file over it. You stay logged in. Android refuses a file from a pull request, because that has another key every time: remove the app first.
+
+With the official app on the same phone, Android asks which one opens a `homeassistant://` link.
+
+### What it can't do yet
+
+| | Now |
+|---|---|
+| Notifications outside your home | Notifications only arrive while the app can reach your server. That works without Google: the app keeps a connection open, and Android shows "Connected to Power Pilot" for it. In the settings of the app, turn on "Background access", or Android closes it to save the battery |
+| Where the phone is | The app does not send the location, so "when I come home" does not work with it. It can only use the location to recognize the Wi-Fi at home |
+| Watch and car | No app for a watch, no Android Auto |
+| Adding Matter devices with the phone | Needs Google's services, and those are not in this app |
+| Health data, and the list of all apps on the phone | Left out, Google only allows that for other kinds of apps |
+| Links of `my.home-assistant.io` | They open in the browser. Android asks that website which app may open them |
+| NFC tags that the official app wrote | They open the official app, or its page in the store. Write them again with this app |
+
+## Change something
+
+| You want to change | Do this |
+|---|---|
+| The name, the id or an address | [pins.json](pins.json), the only place that has them |
+| A text | Add it to `own` in [transform/texts.json](transform/texts.json), with `en`, `nl`, `fr` and `de` |
+| The logo | Change [images/draw.py](images/draw.py) and run `python3.14 images/draw.py` |
+| How the app works | An edit in [transform/apply.py](transform/apply.py). It names the exact text that it replaces. A whole file of our own goes in `transform/overlay` |
+| The dashboard, or the page to log in | Those are not in the app. They come from the server: `power-pilot-frontend` |
+
+Then raise `rebuild` in `pins.json`, push to a branch and open a pull request. GitHub builds the app and tries it on an emulator. After the merge, the new app is at [Install it on a phone](#install-it-on-a-phone).
+
+`rebuild` goes from 1 to 9. Android does not install an older version over a newer one, so it never goes down for the same official version.
+
+## Follow a new version of the official app
+
+The workflow [Upstream](.github/workflows/upstream.yml) looks every day and opens an issue when there is a new stable version. The issue says if our layer fits on it. Then:
+
+1. Make a branch, and write the new version in `pins.json`. This also sets `rebuild` to 1:
+
+   ```bash
+   python3.14 transform/fetch.py --pin <version>
+   ```
+
+2. Try the layer on it. This needs no Android tools:
+
+   ```bash
+   rm -rf work
+   python3.14 transform/fetch.py work/app         # gets the official source
+   python3.14 transform/apply.py work/app         # applies our layer
+   python3.14 transform/gate.py source work/app   # looks for what is left of the old name
+   ```
+
+3. When one of them stops, it says what to look at:
+
+   | Message | What to do |
+   |---|---|
+   | `<file>: expected 1x, found 0x` | The text that an edit in `transform/apply.py` replaces has changed. Look at the file in `work/app` and change the edit |
+   | `<file>: the official file is another one now` | We have our own version of that file in `transform/overlay`. Look if the change matters for ours, then write the new number in `REPLACED` in `transform/apply.py` |
+   | `new text, add it to rename, keep or own` | A new text with the name Home Assistant. Choose in `transform/texts.json`: `rename` for our name, `keep` when it is about Home Assistant itself, `own` for a text of our own |
+   | `write our own text in transform/texts.json for` | The name does not fit in a Dutch, French or German sentence. Write that sentence in `own` |
+   | `new image` or `changed image` | Look at it. Is it a logo? Then draw ours in `images/draw.py`. Then run `python3.14 transform/images.py --seen <folder>`, with a folder that has the official source without our layer |
+   | `gate: ...` | A name, link, logo or permission that the edits don't know. Add an edit, or allow it in `transform/gate.py` with the reason |
+
+   After a change, start again with `rm -rf work`: the layer only fits on the official source.
+
+4. Push and open a pull request. When the build can't compile, an edit needs a change although its text still fits. When the emulator stops, look at the last picture in `screenshots`, at the bottom of the page of the run.
+5. Merge. The run on `main` makes the app for your phone.
+
+Only follow stable versions. Home Assistant makes a beta every week, the daily check skips those.
+
+## How it works
+
+| Part | What it does |
+|---|---|
+| `pins.json` | The official version, with the checksums of what we download, and our name, id and addresses |
+| `transform/fetch.py` | Gets the official source, and the translations that are only in the release |
+| `transform/apply.py` | The edits: id, name, links, permissions, colors |
+| `transform/texts.py` | Our name in all languages |
+| `images/` | Our logo in all places and sizes |
+| `transform/gate.py` | Checks the source and the finished app, without knowing the edits |
+| `tests/e2e/` | Uses the app on an emulator with a real Power Pilot Core: first start, log in, dashboard, notification, settings, and a server that is gone. It saves every screen, and stops when one shows the old name |
+| `ci/` | The daily check for a new version, and the scripts for the test key |
+
+Some things keep the name Home Assistant on purpose, because servers and other apps depend on them: the names in the code, the name that the app uses to log in, `homeassistant://` and how it finds a server in the network. So the app also works with an official Home Assistant server.
+
+Notifications never go through the servers of Home Assistant: `push_url` is an address that does not exist, until we have a server for that.
+
+The emulator uses the version of Power Pilot Core in `VERSION` in [tests/e2e/server.py](tests/e2e/server.py). Raise it when customers get a newer one.
+
+## Settings on GitHub
+
+- **The test key.** Run `ci/make-test-key.sh` once on your computer. It makes the key in a folder outside this repository and shows the commands that give it to GitHub, in a place that only `main` can use. Keep the folder: with a lost key, everybody has to remove the app and install it again.
+- Switch on issues, the daily check needs them.
+- Keep the repository public. Then building is free, and the computer that builds has enough memory. Everybody with a GitHub account can download the app.
+
+## Before it goes in the store
+
+- [ ] **The final name and id.** In `pins.json`, make `test_id_suffix` and `test_name_suffix` empty. The id can never change after the first release.
+- [ ] **A reason to exist.** Google refuses apps that do the same as another app in the store. Decide what makes ours different, for example: made for Power Pilot devices, with our own support.
+- [ ] **Notifications from outside.** A Firebase project of our own, a server that passes the notifications on, its address in `pins.json`, and the flavor `full` instead of `minimal`. That flavor also brings back the location, Matter and the settings for a watch, and a part for Android Auto that has to go out.
+- [ ] **A new key, only for the store**, with a copy in a safe place. Never the test key.
+- [ ] **A Google Play account for the company.** It needs a D-U-N-S number, and that can take 30 days.
+- [ ] **Permissions.** Google wants an explanation, and for some a video, of the location in the background and of each service that keeps running.
+- [ ] **Pages of our own** for privacy and help. Now all links go to `site_url` in `pins.json`.
+- [ ] **A demo server** on the internet, with an account for the people at Google who review the app.
+- [ ] **The other repositories.** The page to log in says "the Home Assistant Companion app for Android", and our Core and dashboard send people to the official app in the store.
+
+Also without the store: from 2027, Google wants to know who makes an app before Android installs it. The same account covers that.

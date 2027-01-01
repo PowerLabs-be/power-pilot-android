@@ -1,0 +1,60 @@
+# Looks every day for a new stable release of the official app, tries our layer on it
+# and opens an issue with the result. When issues are switched off in the settings of
+# this repository, the run fails instead, and GitHub sends an email about that.
+#
+# GitHub stops this schedule after 60 days without a commit in the repository.
+name: Upstream
+
+on:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Look for a new release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # Open the issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare with pins.json and try the layer
+        id: try
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 ci/check_upstream.py >result.txt
+          if [[ ! -s result.txt ]]; then
+            echo "Nothing new" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cat result.txt >>"$GITHUB_STEP_SUMMARY"
+          echo "title=$(head -n 1 result.txt)" >>"$GITHUB_OUTPUT"
+      - name: Open an issue
+        if: steps.try.outputs.title != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.try.outputs.title }}
+        run: |
+          tail -n +2 result.txt >body.md
+          if ! titles="$(gh issue list --repo "$GITHUB_REPOSITORY" --state all \
+            --limit 200 --json title --jq '.[].title')"; then
+            echo "::error::$TITLE. Issues are switched off, see the summary."
+            exit 1
+          fi
+          if grep -Fxq "$TITLE" <<<"$titles"; then
+            echo "There is an issue already"
+            exit 0
+          fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md

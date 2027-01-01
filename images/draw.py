@@ -1,5 +1,6 @@
 """Draw our logo in every place where the app shows the one of Home Assistant.
 
+Also the pictures with its blue, because transform/colors.py only changes text.
 Run it again after changing the logo: python3 images/draw.py
 It writes the files next to this script, under the same path as in the app, and
 needs only the standard library. Android draws the .xml files itself. The .png
@@ -16,11 +17,14 @@ RES = "app/src/main/res"
 COMMON = "common/src/main/res"
 
 TEAL = "#04A695"
+BUTTON = "#00A090"  # The same as in transform/colors.py
 PURPLE = "#8F57E4"
 GRAY = "#9AA0A6"
 ORANGE = "#F29100"
 WHITE = "#FFFFFF"
 BLACK = "#000000"
+# Instead of a text in a picture, so nothing needs a translation
+BAR = "#C4C9CE"
 
 # The two shapes of logo.svg, in a square of 512
 SIZE = 512
@@ -263,7 +267,7 @@ def media_player():
     picture = Picture(300, 88)
     picture.tile(0, 0, 300, 88, 12, WHITE)
     picture.logo(44, 44, 52)
-    picture.tile(140, 32, 106, 12, 6, "#C4C9CE")
+    picture.tile(140, 32, 106, 12, 6, BAR)
     for left, glyph in (
         (98, "M0 0H2V12H0ZM12 0V12L2 6Z"),
         (135, "M10 0V12L0 6ZM20 0V12L10 6Z"),
@@ -273,6 +277,34 @@ def media_player():
     ):
         for shape in outline(glyph):
             picture.fill([(x + left, y + 68) for x, y in shape], BLACK)
+    return picture.png()
+
+
+def todo():
+    """Return the example of a list of tasks, with our color and without any text."""
+    picture = Picture(670, 857)
+    picture.tile(0, 0, 670, 857, 0.01, WHITE)
+    picture.tile(44, 86, 292, 24, 12, BAR)
+    picture.tile(510, 32, 128, 128, 42, BUTTON)
+    for top, width, box in ((201, 150, BLACK), (329, 210, BLACK), (458, 120, BUTTON)):
+        picture.tile(44, top, 48, 48, 5, box)
+        if box == BLACK:
+            picture.tile(49, top + 5, 38, 38, 0.01, WHITE)
+        picture.tile(112, top + 16, width, 16, 8, BAR)
+    # Made for a square of 24, and 64 wide here: add, load again and done
+    for color, left, top, glyph in (
+        (WHITE, 542, 64, "M5 11H11V5H13V11H19V13H13V19H11V13H5Z"),
+        (
+            BUTTON,
+            413,
+            64,
+            "M17.65 6.35A8 8 0 1 0 19.73 14L17.65 14A6 6 0 1 1 16.22 7.78L13 11H20V4Z",
+        ),
+        (WHITE, 36, 450, "M10 17L5 12L6.41 10.59L10 14.17L17.59 6.58L19 8Z"),
+    ):
+        for shape in outline(glyph):
+            moved = [(x * 64 / 24 + left, y * 64 / 24 + top) for x, y in shape]
+            picture.fill(moved, color)
     return picture.png()
 
 
@@ -295,6 +327,7 @@ def images():
         f"{RES}/drawable/ic_casita_no_connection.xml": error(logo(GRAY, GRAY)),
         f"{RES}/drawable/ic_casita_problem.xml": error(logo()),
         f"{RES}/drawable-nodpi/widget_example_media_player_controls.png": media_player(),
+        f"{RES}/drawable-nodpi/widget_example_todo.png": todo(),
         f"{RES}/mipmap-xhdpi/ic_banner.png": banner(),
         f"{COMMON}/drawable/ic_casita.xml": vector(32, logo(BLACK, BLACK)),
         # Android uses only the shape in a notification

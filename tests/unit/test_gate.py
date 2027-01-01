@@ -139,6 +139,46 @@ class CodeTest(unittest.TestCase):
             ["one ", " two", "https://x.y/", "/", "four\n            five"],
         )
 
+    def test_colors(self) -> None:
+        """The blue in any spelling, and no other color."""
+        for text, blue in (
+            ("val a = Color(0xFF03A9F4)", "03A9F4"),
+            ("val a = 0xff03a9f4L", "03A9F4"),
+            ('<color name="a">#1F03A9F4</color>', "03A9F4"),
+            ('<path android:fillColor="#03a9f4"/>', "03A9F4"),
+            ('<color name="a">#44739E</color>', "44739E"),
+            ('<path android:pathData="M03A9F4"/> #039BE5 #F403A9F #FFF', ""),
+        ):
+            with self.subTest(text):
+                findings = list(gate.check_colors("x", gate.source_colors(text)))
+                wanted = [f"x still has the blue of Home Assistant: {blue}"]
+                self.assertEqual(findings, wanted if blue else [])
+
+    def test_colors_in_all_files(self) -> None:
+        """The gate looks in the code, the values and the drawings."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        blue = {
+            "app/src/main/kotlin/a/Theme.kt": "val a = Color(0xFF009AC7)",
+            "common/src/main/res/values-night/colors.xml": "<color>#192d36</color>",
+            "webrtc/src/main/res/drawable/a.xml": '<path a:fillColor="#03A9F4"/>',
+        }
+        for name, text in (
+            *blue.items(),
+            ("app/src/main/AndroidManifest.xml", ""),
+            ("common/src/main/AndroidManifest.xml", ""),
+            ("gradle.properties", ""),
+            ("wear/src/main/kotlin/Color.kt", "Color(0xFF03A9F4)"),
+        ):
+            file = root / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            findings = list(gate.check_source(root))
+        found = {text.split()[0] for text in findings if "has the blue" in text}
+        self.assertEqual(found, blue.keys())
+
     def test_addresses(self) -> None:
         """Notifications go to our address and never to the official one."""
         ours = {VALUES["push_url"]}
@@ -265,12 +305,14 @@ class ApkTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
-    def app(self, block: bytes = b"", output: str = "") -> apk.Apk:
+    def app(self, block: bytes = b"", output: str = "", **files: bytes) -> apk.Apk:
         """Return an app with a signature, and an aapt2 that says `output`."""
         file = self.root / "x.apk"
         with zipfile.ZipFile(file, "w") as target:
             target.writestr("classes.dex", dex("Hello", "é" * 100))
             target.writestr("classes2.dex", dex("World"))
+            for name, data in files.items():
+                target.writestr(name, data)
         data = file.read_bytes()
         end = data.rindex(b"PK\x05\x06")
         (directory,) = struct.unpack_from("<I", data, end + 16)
@@ -293,6 +335,35 @@ class ApkTest(unittest.TestCase):
     def test_strings(self) -> None:
         """The strings of all files with code."""
         self.assertEqual(self.app().code_strings(), {"Hello", "é" * 100, "World"})
+
+    def test_colors(self) -> None:
+        """A blue in the code, a drawing and the values, but not in another number."""
+        blue = b"\xf4\xa9\x03"
+        value = bytes(40) + b"\x08\0\0"
+        files = {
+            # A number of 4 bytes, one of 8, and how the newer screens keep a color.
+            # Each goes to register 10, and that is the same byte as a new line.
+            "classes3.dex": dex() + b"\x14\n" + blue + b"\xff",
+            "classes4.dex": dex() + b"\x18\n" + blue + b"\xff\0\0\0\0",
+            "classes5.dex": dex() + b"\x18\n\0\0\0\0" + blue + b"\xff",
+            "res/a.xml": value + b"\x1c" + blue + b"\xff",
+            "res/b.xml": value + b"\x1d" + blue + b"\x1f",
+            # What is in front looks like the start of a color too
+            "resources.arsc": value + b"\x1c\x08\0\0\x1c" + blue + b"\xff",
+        }
+        other = {
+            "classes6.dex": dex() + b"\x15\1" + blue + b"\xff",
+            "classes7.dex": dex() + b"\x18\1" + blue + b"\xff\1\1\1\1",
+            "res/c.xml": value + b"\x10" + blue + b"\xff",
+            "res/d.bin": value + b"\x1c" + blue + b"\xff",
+        }
+        app = self.app(output=badging(), **files, **other)
+        with contextlib.redirect_stdout(io.StringIO()):
+            findings = list(gate.check_apk(app.path, app.aapt2))
+        self.assertEqual(
+            [text for text in findings if "has the blue" in text],
+            [f"{name} still has the blue of Home Assistant: 03A9F4" for name in files],
+        )
 
     def test_certificates(self) -> None:
         """Both kinds of signature, next to other data."""

@@ -13,6 +13,14 @@ import zipfile
 
 # How Android stores the two newer kinds of signature
 _SIGNATURES = (0x7109871A, 0xF05368C0)
+_CODE = re.compile(r"classes\d*\.dex")
+# Android stores the bytes of a color from back to front. In the code it is a number
+# after an instruction (14 or 18), of 4 bytes, or of 8 with the color in one half.
+_CODE_COLOR = re.compile(
+    rb"(?=\x14.(...)\xff|\x18.(...)\xff\0{4}|\x18.\0{4}(...)\xff)", re.DOTALL
+)
+# In an image or a list of values, the kind of value is in front of it
+_VALUE_COLOR = re.compile(rb"(?=\x08\0\0[\x1c-\x1f](...))", re.DOTALL)
 
 
 class Apk:
@@ -77,9 +85,24 @@ class Apk:
         return {
             text
             for name in self.zip.namelist()
-            if re.fullmatch(r"classes\d*\.dex", name)
+            if _CODE.fullmatch(name)
             for text in dex_strings(self.zip.read(name))
         }
+
+    def colors(self) -> Iterator[tuple[str, set[str]]]:
+        """Yield the files that can have a color, with everything that looks like one.
+
+        Other numbers look like one too, so only search for a color that you know.
+        """
+        for name in self.zip.namelist():
+            if _CODE.fullmatch(name):
+                color = _CODE_COLOR
+            elif name == "resources.arsc" or re.fullmatch(r"res/.*\.xml", name):
+                color = _VALUE_COLOR
+            else:
+                continue
+            found = color.finditer(self.zip.read(name))
+            yield name, {match[match.lastindex][::-1].hex().upper() for match in found}
 
     def certificates(self) -> list[bytes]:
         """Return the certificates that the app is signed with."""

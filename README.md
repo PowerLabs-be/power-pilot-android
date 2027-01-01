@@ -35,6 +35,7 @@ With the official app on the same phone, Android asks which one opens a `homeass
 |---|---|
 | The name, the id or an address | [pins.json](pins.json), the only place that has them |
 | A text | Add it to `own` in [transform/texts.json](transform/texts.json), with `en`, `nl`, `fr` and `de` |
+| A color | The table in [transform/colors.py](transform/colors.py). A test wants each teal as bright as its blue, so texts stay easy to read. For the buttons, also change `BUTTON` in [images/draw.py](images/draw.py) and run `python3.14 images/draw.py`. The web interface has the same colors, so change them there too |
 | The logo | Change [images/draw.py](images/draw.py) and run `python3.14 images/draw.py` |
 | How the app works | An edit in [transform/apply.py](transform/apply.py). It names the exact text that it replaces. A whole file of our own goes in `transform/overlay` |
 | The dashboard, or the page to log in | Those are not in the app. They come from the server: `power-pilot-frontend` |
@@ -66,12 +67,12 @@ The workflow [Upstream](.github/workflows/upstream.yml) looks every day and open
 
    | Message | What to do |
    |---|---|
-   | `<file>: expected 1x, found 0x` | The text that an edit in `transform/apply.py` replaces has changed. Look at the file in `work/app` and change the edit |
+   | `<file>: expected 1x, found 0x` | The text that an edit in `transform/apply.py` replaces has changed. Look at the file in `work/app` and change the edit. For a color, change the table in `transform/colors.py` |
    | `<file>: the official file is another one now` | We have our own version of that file in `transform/overlay`. Look if the change matters for ours, then write the new number in `REPLACED` in `transform/apply.py` |
    | `new text, add it to rename, keep or own` | A new text with the name Home Assistant. Choose in `transform/texts.json`: `rename` for our name, `keep` when it is about Home Assistant itself, `own` for a text of our own |
    | `write our own text in transform/texts.json for` | The name does not fit in a Dutch, French or German sentence. Write that sentence in `own` |
-   | `new image` or `changed image` | Look at it. Is it a logo? Then draw ours in `images/draw.py`. Then run `python3.14 transform/images.py --seen <folder>`, with a folder that has the official source without our layer |
-   | `gate: ...` | A name, link, logo or permission that the edits don't know. Add an edit, or allow it in `transform/gate.py` with the reason |
+   | `new image` or `changed image` | Look at it. Is it a logo, or a picture with the blue of Home Assistant? Then draw ours in `images/draw.py`. Then run `python3.14 transform/images.py --seen <folder>`, with a folder that has the official source without our layer |
+   | `gate: ...` | A name, link, logo or permission that the edits don't know. Add an edit, or allow it in `transform/gate.py` with the reason. For a color, add the file in `transform/colors.py` |
 
    After a change, start again with `rm -rf work`: the layer only fits on the official source.
 
@@ -86,10 +87,11 @@ Only follow stable versions. Home Assistant makes a beta every week, the daily c
 |---|---|
 | `pins.json` | The official version, with the checksums of what we download, and our name, id and addresses |
 | `transform/fetch.py` | Gets the official source, and the translations that are only in the release |
-| `transform/apply.py` | The edits: id, name, links, permissions, colors |
+| `transform/apply.py` | The edits: id, name, links, permissions |
+| `transform/colors.py` | Our teal for every blue of Home Assistant |
 | `transform/texts.py` | Our name in all languages |
 | `images/` | Our logo in all places and sizes |
-| `transform/gate.py` | Checks the source and the finished app, without knowing the edits |
+| `transform/gate.py` | Checks the source and the finished app, without knowing the edits. Only for colors it uses the same table, so it does not find a new shade of blue |
 | `tests/e2e/` | Uses the app on an emulator with a real Power Pilot Core: first start, log in, dashboard, notification, settings, and a server that is gone. It saves every screen, and stops when one shows the old name |
 | `ci/` | The daily check for a new version, and the scripts for the test key |
 

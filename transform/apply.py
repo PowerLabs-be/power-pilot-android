@@ -344,6 +344,16 @@ def leave_out_parts(tree: Tree) -> None:
     tree.drop_lines(FULL_MANIFEST, '"io.sentry.', 3)
     settings = f"{APP}/settings/SettingsFragment.kt"
     tree.act_minimal(settings, 'it.isVisible = BuildConfig.FLAVOR == "full"')
+    # Reading the notifications of other apps, also the codes of a bank. Google blocks an
+    # app that can do that, when somebody downloads it from a website:
+    # https://developers.google.com/android/play-protect/warning-dev-guidance
+    tree.drop_element(MANIFEST, "service", '".sensors.NotificationSensorManager"')
+    tree.sub(
+        f"{APP}/sensors/NotificationListenerSensorManager.kt",
+        "return listOf(lastNotification, lastRemovedNotification, "
+        "activeNotificationCount, mediaSession)",
+        "return emptyList()",
+    )
     # Everything for a watch. It looks for the official app on the watch, and answers
     # what that one asks
     tree.use_minimal("settings/wear")

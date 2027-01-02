@@ -264,6 +264,11 @@ def check_manifest(elements: list, app_id: str) -> Iterator[str]:
             ("crash reports", r"(?i)sentry"),
             ("a watch", r"(?i)wear"),
             ("Matter", r"\.matter\.|gms\.home\b|gms\.metadata\b"),
+            (
+                "Google blocks this app when it comes from a website",
+                r"NotificationListenerService|AccessibilityService"
+                r"|permission\.(?:READ|RECEIVE)_SMS",
+            ),
         ):
             if re.search(pattern, name or host):
                 yield f"{what}: <{tag}> {name or host}"

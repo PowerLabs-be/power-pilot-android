@@ -57,6 +57,10 @@ FLAVOR = {
         <service android:name=".onboarding.WearOnboardingListener">
             <intent-filter />
         </service>
+        <service android:name=".sensors.NotificationSensorManager"
+            android:permission="BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter />
+        </service>
 </manifest>
 """,
     apply.FULL_MANIFEST: """<manifest>
@@ -122,6 +126,8 @@ FLAVOR = {
 """,
     f"{apply.FULL_CODE}/sensors/ActivitySensorManager.kt": "return !applicationContext.isAutomotive()",
     f"{apply.APP}/sensors/GeocodeSensorManager.kt": "return Geocoder.isPresent()",
+    f"{apply.APP}/sensors/NotificationListenerSensorManager.kt": "return listOf("
+    "lastNotification, lastRemovedNotification, activeNotificationCount, mediaSession)",
     f"{apply.APP}/onboarding/locationsharing/LocationSharingScreen.kt": """
     val permissions = rememberLocationPermission(
         onPermissionResult = {
@@ -346,9 +352,15 @@ class FlavorTest(unittest.TestCase):
             self.assertEqual(files[name.replace(apply.MINIMAL, apply.FULL)], text)
         self.assertNotIn("sends", files.values())
         self.assertFalse(
-            [name for name in files if re.search(r"(?i)more|listener", name)]
+            [name for name in files if re.search(r"(?i)more|wear\w*/?listener", name)]
         )
         self.assertFalse([name for name in files if f"{apply.FULL}/res" in name])
+
+    def test_notifications_of_other_apps(self) -> None:
+        """The app does not offer to read them."""
+        files = self.read(self.edit(FLAVOR | PARTS | EMPTY))
+        sensors = f"{apply.APP}/sensors/NotificationListenerSensorManager.kt"
+        self.assertEqual(files[sensors], "return emptyList()")
 
     def test_without_push(self) -> None:
         """No place asks for the flavor any more, and Firebase does not start."""
@@ -446,7 +458,7 @@ class FlavorTest(unittest.TestCase):
             r'android:name="(?!\.?(?:location\.)?stays)[^"]+"|BuildConfig\.FLAVOR'
             r"|libs\.(?!stays)|aboutLibraries|FirebaseMessaging|sensor_name_location"
             r"|isAutomotive\(\)|provides\w+|notification_rate_limit"
-            r"|Geocoder|onPermissionResult|PREF_LOCATION_HISTORY_DISABLED"
+            r"|Geocoder|onPermissionResult|mediaSession|PREF_LOCATION_HISTORY_DISABLED"
         )
         count = 0
         for name, text in FLAVOR.items():

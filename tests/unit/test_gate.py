@@ -353,6 +353,17 @@ class ManifestTest(unittest.TestCase):
             ("activity", {"name": ".matter.MatterCommissioningActivity"}, "Matter"),
             ("action", {"name": "com.google.android.gms.home.matter.X"}, "Matter"),
             ("meta-data", {"name": "io.sentry.dsn"}, "crash reports"),
+            (
+                "action",
+                {"name": "android.service.notification.NotificationListenerService"},
+                "blocks",
+            ),
+            (
+                "action",
+                {"name": "android.accessibilityservice.AccessibilityService"},
+                "blocks",
+            ),
+            ("uses-permission", {"name": "android.permission.RECEIVE_SMS"}, "blocks"),
             ("provider", {"authorities": f"{gate.OFFICIAL_ID}.provider"}, "clashes"),
             ("application", {"debuggable": "true"}, "debug build"),
         ):

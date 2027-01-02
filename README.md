@@ -29,6 +29,7 @@ With the official app on the same phone, Android asks which one opens a `homeass
 | Phones without Google, such as a newer Huawei | No location, and the app can't see if you walk or drive. The rest works |
 | Watch and car | No app for a watch, no Android Auto. The app only knows if the phone is connected to a car |
 | Adding Matter devices or a Thread network with the phone | Google wants to know an app first, and we did not ask |
+| Notifications of other apps | The app can't read them, so those four sensors and the command `command_media` don't work. Google blocks an app from a website that can do that, together with text messages and control of the screen |
 | Health data, and the list of all apps on the phone | Left out, Google only allows that for other kinds of apps |
 | Links of `my.home-assistant.io` | They open in the browser. Android asks that website which app may open them |
 | NFC tags that the official app wrote | They open the official app, or its page in the store. Write them again with this app |

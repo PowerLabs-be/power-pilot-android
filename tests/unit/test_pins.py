@@ -47,6 +47,19 @@ class PinsTest(unittest.TestCase):
         self.assertEqual(test["app_name"], real["app_name"] + " Beta")
         self.assertEqual(test["name"], real["name"])
 
+    def test_push(self) -> None:
+        """An address that can not exist is a placeholder. It takes both addresses."""
+        none = "https://push.invalid/x"
+        real = "https://push.example.com/x"
+        self.assertFalse(read(push_url=none, rate_limit_url=none)["push"])
+        self.assertTrue(read(push_url=real, rate_limit_url=real)["push"])
+        for push, limit in ((none, real), (real, none)):
+            with (
+                self.subTest(push),
+                self.assertRaisesRegex(SystemExit, "push_url and rate_limit_url"),
+            ):
+                read(push_url=push, rate_limit_url=limit)
+
     def test_github(self) -> None:
         """Every value is one line, as GitHub wants it."""
         output = io.StringIO()

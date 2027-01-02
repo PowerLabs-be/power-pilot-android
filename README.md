@@ -11,9 +11,13 @@ Based on Home Assistant (Apache-2.0). Not affiliated with or endorsed by the Ope
 1. Open [Actions > Build](https://github.com/PowerLabs-be/power-pilot-android/actions/workflows/build.yml?query=branch%3Amain) in the browser of the phone and log in to GitHub. The app of GitHub can't download this.
 2. Open the newest green run. At the bottom, under "Artifacts", is `Power-Pilot-Test-<version>.apk`. It stays there for 14 days. After that, choose **Run workflow** for a new one.
 3. Open the downloaded file. Android asks if the browser may install apps: allow it. Google may warn about an unknown app.
-4. Open "Power Pilot Test", choose your server and log in. Say yes to notifications.
+4. Open "Power Pilot Test", choose your server and log in. To use the location, tap **Share my location**. Then choose "While using the app", and "Allow all the time" on the page after that, and go back. Say yes to the other questions and to notifications.
 
 For an update, install the new file over it. You stay logged in. Android refuses a file from a pull request, because that has another key every time: remove the app first.
+
+Did you have the app before `-pp3`? Then it does not ask for the location. Open the settings of the app, **Manage sensors**, and turn on "Background location", "Location zone" and "Single accurate location".
+
+Is the location wrong? Open the settings of the app, **Troubleshooting**, **Location tracking**, and turn on "Use location history". The app then keeps a list of every place for two days. It is off at the start, because Android can copy that list to the Google account with its backup.
 
 With the official app on the same phone, Android asks which one opens a `homeassistant://` link.
 
@@ -21,10 +25,10 @@ With the official app on the same phone, Android asks which one opens a `homeass
 
 | | Now |
 |---|---|
-| Notifications outside your home | Notifications only arrive while the app can reach your server. That works without Google: the app keeps a connection open, and Android shows "Connected to Power Pilot" for it. In the settings of the app, turn on "Background access", or Android closes it to save the battery |
-| Where the phone is | The app does not send the location, so "when I come home" does not work with it. It can only use the location to recognize the Wi-Fi at home |
-| Watch and car | No app for a watch, no Android Auto |
-| Adding Matter devices with the phone | Needs Google's services, and those are not in this app |
+| Notifications outside your home | Notifications only arrive while the app can reach your server. That works without Google: the app keeps a connection open, and Android shows "Connected to Power Pilot" for it. It needs "Background access" in the settings of the app, or Android closes it to save the battery |
+| Phones without Google, such as a newer Huawei | No location, and the app can't see if you walk or drive. The rest works |
+| Watch and car | No app for a watch, no Android Auto. The app only knows if the phone is connected to a car |
+| Adding Matter devices or a Thread network with the phone | Google wants to know an app first, and we did not ask |
 | Health data, and the list of all apps on the phone | Left out, Google only allows that for other kinds of apps |
 | Links of `my.home-assistant.io` | They open in the browser. Android asks that website which app may open them |
 | NFC tags that the official app wrote | They open the official app, or its page in the store. Write them again with this app |
@@ -72,7 +76,8 @@ The workflow [Upstream](.github/workflows/upstream.yml) looks every day and open
    | `new text, add it to rename, keep or own` | A new text with the name Home Assistant. Choose in `transform/texts.json`: `rename` for our name, `keep` when it is about Home Assistant itself, `own` for a text of our own |
    | `write our own text in transform/texts.json for` | The name does not fit in a Dutch, French or German sentence. Write that sentence in `own` |
    | `new image` or `changed image` | Look at it. Is it a logo, or a picture with the blue of Home Assistant? Then draw ours in `images/draw.py`. Then run `python3.14 transform/images.py --seen <folder>`, with a folder that has the official source without our layer |
-   | `gate: ...` | A name, link, logo or permission that the edits don't know. Add an edit, or allow it in `transform/gate.py` with the reason. For a color, add the file in `transform/colors.py` |
+   | `gate: ...` | A name, link, logo, permission or library that the edits don't know. Add an edit, or allow it in `transform/gate.py` with the reason. For a color, add the file in `transform/colors.py` |
+   | `gate: ... asks for the flavor` | A new place in the code where the app does more when it has the services of Google. Do we want that? Then allow it in `FLAVOR_CHECKS`. If not, add it to `leave_out_parts` in `transform/apply.py` |
 
    After a change, start again with `rm -rf work`: the layer only fits on the official source.
 
@@ -87,17 +92,19 @@ Only follow stable versions. Home Assistant makes a beta every week, the daily c
 |---|---|
 | `pins.json` | The official version, with the checksums of what we download, and our name, id and addresses |
 | `transform/fetch.py` | Gets the official source, and the translations that are only in the release |
-| `transform/apply.py` | The edits: id, name, links, permissions |
+| `transform/apply.py` | The edits: id, name, links, permissions, and the parts that we leave out |
 | `transform/colors.py` | Our teal for every blue of Home Assistant |
 | `transform/texts.py` | Our name in all languages |
 | `images/` | Our logo in all places and sizes |
 | `transform/gate.py` | Checks the source and the finished app, without knowing the edits. Only for colors it uses the same table, so it does not find a new shade of blue |
-| `tests/e2e/` | Uses the app on an emulator with a real Power Pilot Core: first start, log in, dashboard, notification, settings, and a server that is gone. It saves every screen, and stops when one shows the old name |
+| `tests/e2e/` | Uses the app on an emulator with a real Power Pilot Core: first start, log in, dashboard, notification, location, settings, and a server that is gone. It saves every screen, and stops when one shows the old name |
 | `ci/` | The daily check for a new version, and the scripts for the test key |
 
 Some things keep the name Home Assistant on purpose, because servers and other apps depend on them: the names in the code, the name that the app uses to log in, `homeassistant://` and how it finds a server in the network. So the app also works with an official Home Assistant server.
 
-Notifications never go through the servers of Home Assistant: `push_url` is an address that does not exist, until we have a server for that.
+The official app comes in two flavors. We build `full`, because that one can send the location. It uses the services of Google on the phone.
+
+Notifications never go through the servers of Home Assistant. `push_url` in `pins.json` decides how they arrive. It is an address that does not exist now, so the app keeps a connection to the server open and never starts Firebase, the part of Google for notifications.
 
 The emulator uses the version of Power Pilot Core in `VERSION` in [tests/e2e/server.py](tests/e2e/server.py). Raise it when customers get a newer one.
 
@@ -111,10 +118,17 @@ The emulator uses the version of Power Pilot Core in `VERSION` in [tests/e2e/ser
 
 - [ ] **The final name and id.** In `pins.json`, make `test_id_suffix` and `test_name_suffix` empty. The id can never change after the first release.
 - [ ] **A reason to exist.** Google refuses apps that do the same as another app in the store. Decide what makes ours different, for example: made for Power Pilot devices, with our own support.
-- [ ] **Notifications from outside.** A Firebase project of our own, a server that passes the notifications on, its address in `pins.json`, and the flavor `full` instead of `minimal`. That flavor also brings back the location, Matter and the settings for a watch, and a part for Android Auto that has to go out.
+- [ ] **Notifications from outside.** This needs two things: a server that passes the notifications on, and our own Firebase project, with an Android app that has our id. Then:
+  1. Put the file `google-services.json` of that project next to `pins.json`. It is not a secret, everybody can find it in the app.
+  2. Fill in the addresses of the server in `push_url` and `rate_limit_url`.
+
+  The app then works like the official one: Google wakes it up, and the open connection is off at the start. Most people who already have the app on Android 13 or newer keep that connection, and can turn it off.
+
+  **A phone without Google still needs the open connection**, or it gets no notifications at all. So tell those people first: open the settings of the app, tap the server, **Persistent connection**, and choose "Always". The test on the emulator has to change too, because it uses the open connection.
 - [ ] **A new key, only for the store**, with a copy in a safe place. Never the test key.
 - [ ] **A Google Play account for the company.** It needs a D-U-N-S number, and that can take 30 days.
-- [ ] **Permissions.** Google wants an explanation, and for some a video, of the location in the background and of each service that keeps running.
+- [ ] **Permissions.** Google wants a reason for each service that keeps running. For the location in the background it also wants a short video of somebody who turns it on in the app. Before the app asks for it, a text in the app must say that it also uses the location when it is closed. Ours does, see `location_sharing_content` in [transform/texts.json](transform/texts.json).
+- [ ] **The form "Data safety".** Google asks there which data the app sends: the exact location, if somebody walks or drives, and what the phone knows about itself. With Firebase, also an id of the phone.
 - [ ] **Pages of our own** for privacy and help. Now all links go to `site_url` in `pins.json`.
 - [ ] **A demo server** on the internet, with an account for the people at Google who review the app.
 - [ ] **The other repositories.** The page to log in says "the Home Assistant Companion app for Android", and our Core and dashboard send people to the official app in the store.

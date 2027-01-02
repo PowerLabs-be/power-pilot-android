@@ -18,6 +18,8 @@ VERSION = "2026.12.4.5"
 MACHINES = {"x86_64": "qemux86-64", "aarch64": "qemuarm-64", "arm64": "qemuarm-64"}
 NAME = "power-pilot-android-test"
 URL = "http://127.0.0.1:8123"
+# The latitude and longitude of the house: the Grand-Place in Brussels
+HOME = (50.8467, 4.3525)
 
 
 class Server:
@@ -88,6 +90,8 @@ class Server:
         self.call("/api/onboarding/core_config", {})
         self.call("/api/onboarding/analytics", {})
         self.call("/api/onboarding/integration", {"client_id": URL, "redirect_uri": URL})
+        place = dict(zip(("latitude", "longitude"), HOME, strict=True))
+        self.call("/api/services/homeassistant/set_location", place)
 
     def phone(self) -> dict | None:
         """Return what the server knows about the phone, once it has registered."""
@@ -95,6 +99,17 @@ class Server:
         entries = json.loads(self.docker("exec", NAME, "cat", file))["data"]["entries"]
         found = [entry for entry in entries if entry["domain"] == "mobile_app"]
         return found[0]["data"] if found else None
+
+    def tracker(self) -> dict:
+        """Return where the server thinks the phone is, with the coordinates."""
+        found = [
+            state
+            for state in self.call("/api/states")
+            if state["entity_id"].startswith("device_tracker.")
+        ]
+        if len(found) != 1:
+            raise SystemExit(f"FAILED: one device_tracker expected: {found}")
+        return found[0]
 
     def notify(self, title: str, message: str) -> bool:
         """Send a notification to the phone, like an automation does.

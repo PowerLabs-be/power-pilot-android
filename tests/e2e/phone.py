@@ -57,6 +57,8 @@ class Phone:
             self.shell(f"settings put global {kind}_scale 0")
         # Other apps can be slow on an emulator. A message about that covers ours.
         self.shell("settings put global hide_error_dialogs 1")
+        # Like the switch in the settings of Android, for all apps
+        self.shell("cmd location set-location-enabled true")
         self.shell("cmd statusbar collapse")
         self.adb("logcat", "-G", "16M")
         self.adb("logcat", "-b", "all", "-c")
@@ -146,6 +148,22 @@ class Phone:
         """Press a key, such as ENTER or BACK."""
         self.shell(f"input keyevent KEYCODE_{name}")
 
+    def move(self, latitude: float, longitude: float) -> None:
+        """Put the phone in another place, for the GPS of an emulator."""
+        answer = self.adb("emu", "geo", "fix", str(longitude), str(latitude))
+        if b"KO" in answer:
+            raise SystemExit(f"FAILED: the emulator can't move: {answer.decode()}")
+
+    def may(self, permission: str) -> bool:
+        """Return if the app has a permission that Android asks for."""
+        granted = f"android.permission.{permission}: granted=true"
+        return granted in self.shell(f"dumpsys package {self.app}")
+
+    def in_background(self) -> bool:
+        """Return if another app is on the screen."""
+        focus = re.findall(r"mCurrentFocus=Window\{.*", self.shell("dumpsys window"))
+        return bool(focus) and self.app not in " ".join(focus)
+
     def scroll(self) -> None:
         """Scroll down, about half of the screen."""
         width, height = map(
@@ -178,7 +196,11 @@ class Phone:
         return self.shell("dumpsys notification --noredact")
 
     def save_log(self) -> None:
-        """Save the log of Android."""
-        (self.folder / "logcat.txt").write_bytes(
-            self.adb("logcat", "-b", "all", "-d", timeout=120)
-        )
+        """Save the log of Android, and what it knows about the app and the location."""
+        for name, command in (
+            ("logcat", "logcat -b all -d"),
+            ("app", f"dumpsys package {self.app}"),
+            ("location", "dumpsys location"),
+        ):
+            output = self.adb("shell", command, timeout=120)
+            (self.folder / f"{name}.txt").write_bytes(output)

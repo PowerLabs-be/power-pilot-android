@@ -1,6 +1,6 @@
 {
   "upstream": "2026.12.3",
-  "rebuild": 2,
+  "rebuild": 3,
   "name": "Power Pilot",
   "application_id": "be.powerlabs.powerpilot",
   "test_id_suffix": ".test",

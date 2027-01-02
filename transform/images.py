@@ -20,7 +20,7 @@ OURS = Path(__file__).parent.parent / "images"
 FILE = Path(__file__).with_suffix(".json")
 ROOTS = (
     "app/src/main",
-    "app/src/minimal",
+    "app/src/full",
     "common/src/main",
     "microwakeword/src/main",
     "webrtc/src/main",

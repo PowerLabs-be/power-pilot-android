@@ -6,6 +6,7 @@ Needs Docker. Everything in it is made up and disappears after the test.
 import json
 from pathlib import Path
 import platform
+import re
 import secrets
 import subprocess
 import time
@@ -92,13 +93,26 @@ class Server:
         self.call("/api/onboarding/integration", {"client_id": URL, "redirect_uri": URL})
         place = dict(zip(("latitude", "longitude"), HOME, strict=True))
         self.call("/api/services/homeassistant/set_location", place)
+        # What a push server answers is only in the log, see notify()
+        level = {"homeassistant.components.mobile_app.notify": "debug"}
+        self.call("/api/services/logger/set_level", level)
 
-    def phone(self) -> dict | None:
-        """Return what the server knows about the phone, once it has registered."""
+    def entry(self) -> dict | None:
+        """Return what the server stored about the phone, once it has registered."""
         file = "/config/.storage/core.config_entries"
         entries = json.loads(self.docker("exec", NAME, "cat", file))["data"]["entries"]
         found = [entry for entry in entries if entry["domain"] == "mobile_app"]
-        return found[0]["data"] if found else None
+        return found[0] if found else None
+
+    def phone(self) -> dict | None:
+        """Return what the phone told the server about itself."""
+        entry = self.entry()
+        return entry and entry["data"]
+
+    def connected(self) -> bool:
+        """Return if the app keeps a connection open for notifications."""
+        path = f"/api/diagnostics/config_entry/{self.entry()['entry_id']}"
+        return self.call(path)["data"]["push"]["websocket_channel_connected"]
 
     def tracker(self) -> dict:
         """Return where the server thinks the phone is, with the coordinates."""
@@ -111,10 +125,12 @@ class Server:
             raise SystemExit(f"FAILED: one device_tracker expected: {found}")
         return found[0]
 
-    def notify(self, title: str, message: str) -> bool:
+    def notify(self, title: str, message: str) -> str:
         """Send a notification to the phone, like an automation does.
 
-        The server refuses it while the phone is not listening.
+        Return what went wrong, or nothing. When the app keeps a connection open, the
+        server uses that one. If not, it goes to the push server. An automation does not
+        see what that one answers: it is only in the log.
         """
         actions = [
             action
@@ -125,15 +141,23 @@ class Server:
         if len(actions) != 1:
             raise SystemExit(f"FAILED: one action for the phone expected: {actions}")
         text = {"title": title, "message": message}
+        before = len(self.log())
         try:
             self.call(f"/api/services/notify/{actions[0]}", text)
-        except urllib.error.HTTPError:
-            return False
-        return True
+        except urllib.error.HTTPError as err:
+            return f"The server has no way to reach the phone: {err}"
+        time.sleep(1)  # The log can be a bit later
+        lines = self.log()[before:]
+        return "\n".join(line for line in lines if "sending notification" in line)
+
+    def log(self) -> list[str]:
+        """Return the log, without the colors."""
+        command = ["docker", "logs", NAME]
+        output = subprocess.run(
+            command, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        ).stdout.decode(errors="replace")
+        return re.sub(r"\x1b\[\d*m", "", output).splitlines()
 
     def save_log(self, folder: Path) -> None:
         """Save the log."""
-        with (folder / "core.txt").open("wb") as file:
-            subprocess.run(
-                ["docker", "logs", NAME], check=False, stdout=file, stderr=file
-            )
+        (folder / "core.txt").write_text("\n".join(self.log()), encoding="utf-8")

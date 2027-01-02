@@ -31,14 +31,18 @@ FULL = "app/src/full"
 MINIMAL = "app/src/minimal"
 FULL_CODE = f"{FULL}/kotlin/io/homeassistant/companion/android"
 FULL_MANIFEST = f"{FULL}/AndroidManifest.xml"
-# The file of our own Firebase project, once it exists
-FIREBASE = Path(__file__).parent.parent / "google-services.json"
 OVERLAY = Path(__file__).parent / "overlay"
 # The files in overlay/ replace these versions of the official ones
 REPLACED = {
     f"{APP}/loading/LoadingScreen.kt": "c12d0175a2d6acb95f05",
 }
 TEAL = "04A695"
+# If the phone has the services of Google, in Kotlin. With a context between the brackets
+HAS_GOOGLE = (
+    "com.google.android.gms.common.GoogleApiAvailability.getInstance()\n"
+    "            .isGooglePlayServicesAvailable({}) ==\n"
+    "            com.google.android.gms.common.ConnectionResult.SUCCESS"
+)
 
 
 class EditError(Exception):
@@ -433,74 +437,58 @@ def choose_notifications(tree: Tree, values: dict) -> None:
     )
 
 
-def set_up_push(tree: Tree, values: dict) -> None:
-    """Choose how notifications arrive, push_url in pins.json decides it.
+def set_up_push(tree: Tree) -> None:
+    """Get notifications through Google, and without Google over an open connection.
 
-    With a real address the official code stays as it is: Google wakes up the app,
-    with our own Firebase project. Without one, the app keeps a connection to the
-    server open, like the minimal flavor.
+    For a phone without Google, the official app has the minimal flavor. We have one
+    app. So every place about notifications that asks for the flavor, now looks at the
+    phone: if the connection is open from the start, what the settings say about that,
+    the question if the app may show notifications, and the daily maximum. The minimal
+    flavor also never asks Google for a push token.
     """
-    add_firebase(tree, values)
-    if values["push"]:
-        return
-    # Firebase does not start, and the app never asks Google for the address of this
-    # phone. So nothing goes to a project that is not ours, and the server gets no
-    # address for push.
-    tree.after(
-        FULL_MANIFEST,
-        "    <application\n"
-        '        android:name="io.homeassistant.companion.android.HomeAssistantApplication" >\n',
-        "        <provider\n"
-        '            android:name="com.google.firebase.provider.FirebaseInitProvider"\n'
-        '            tools:node="remove" />\n',
+    # Some of these places have no context. Firebase has one before the app starts
+    check = HAS_GOOGLE.format(
+        "com.google.firebase.FirebaseApp.getInstance().applicationContext"
     )
+    flavor = "BuildConfig.FLAVOR"
+    for file, text, count in (
+        (f"{APP}/settings/SettingViewModel.kt", f"{flavor} ==", 1),
+        (f"{APP}/websocket/WebsocketManager.kt", f"{flavor} ==", 1),
+        (f"{APP}/settings/websocket/views/WebsocketSettingView.kt", f"{flavor} ==", 4),
+        (
+            f"{APP}/ApplicationModule.kt",
+            f"fun providesFcmSupport(): Boolean {{\n        return {flavor}",
+            1,
+        ),
+        (
+            f"{APP}/settings/SettingsFragment.kt",
+            f'if ({flavor} == "full") {{\n'
+            '            findPreference<Preference>("notification_rate_limit")',
+            1,
+        ),
+    ):
+        new = text.replace(flavor, f'(if ({check}) "full" else "minimal")')
+        tree.sub(file, text, new, count)
+    # Without this, a phone without Google still tells Google about itself. That has no
+    # use there, because the push token comes from the services of Google
+    token = "FirebaseMessaging.getInstance().token.await()"
     tree.sub(
         f"{FULL_CODE}/FullApplicationModule.kt",
-        "FirebaseMessaging.getInstance().token.await()",
-        '""',
-    )
-    # The open connection is on from the start, and the settings say what happens
-    # without it
-    check = "BuildConfig.FLAVOR =="
-    tree.act_minimal(f"{APP}/settings/SettingViewModel.kt", check)
-    tree.act_minimal(f"{APP}/websocket/WebsocketManager.kt", check)
-    tree.act_minimal(
-        f"{APP}/settings/websocket/views/WebsocketSettingView.kt", check, 4
-    )
-    tree.act_minimal(
-        f"{APP}/ApplicationModule.kt",
-        "fun providesFcmSupport(): Boolean {\n        return BuildConfig.FLAVOR",
-    )
-    # How many notifications Google still passes on today
-    tree.act_minimal(
-        f"{APP}/settings/SettingsFragment.kt",
-        'if (BuildConfig.FLAVOR == "full") {\n'
-        '            findPreference<Preference>("notification_rate_limit")',
+        token,
+        f'if ({check}) {token} else ""',
     )
 
 
 def add_firebase(tree: Tree, values: dict) -> None:
-    """Give the build the file of a Firebase project, it does not work without one."""
+    """Give the build the file of our Firebase project."""
     app_id = values["application_id"]
-    if values["push"]:
-        text = FIREBASE.read_text("utf-8") if FIREBASE.is_file() else ""
-        if not re.search(rf'"package_name":\s*"{re.escape(app_id)}"', text):
-            tree.errors.append(
-                f"{FIREBASE.name}: push_url in pins.json is a real address. So put this "
-                f"file of our Firebase project next to pins.json, with the app {app_id}"
-            )
-    else:
-        # The official repository has an example, in which nothing is real
-        example = tree.root / ".github/mock-google-services.json"
-        if not example.is_file():
-            tree.errors.append(f"{example.name}: this file is gone")
-            return
-        clients = json.loads(example.read_text("utf-8"))
-        for client in clients["client"]:
-            client["client_info"]["android_client_info"]["package_name"] = app_id
-        del clients["client"][1:]
-        text = json.dumps(clients, indent=2) + "\n"
-    (tree.root / FULL / "google-services.json").write_text(text, encoding="utf-8")
+    text = pins.FIREBASE.read_text("utf-8") if pins.FIREBASE.is_file() else ""
+    if not re.search(rf'"package_name":\s*"{re.escape(app_id)}"', text):
+        tree.errors.append(
+            f"{pins.FIREBASE.name}: this file of our Firebase project has to be next to "
+            f"pins.json, with the app {app_id}"
+        )
+    (tree.root / FULL / pins.FIREBASE.name).write_text(text, encoding="utf-8")
 
 
 def guard_location(tree: Tree) -> None:
@@ -509,21 +497,16 @@ def guard_location(tree: Tree) -> None:
     The official app does not crash there. But it asks for the location and never
     sends it, and Google's library shows a notification that the app does not run.
     """
-    check = (
-        "com.google.android.gms.common.GoogleApiAvailability.getInstance()\n"
-        "            .isGooglePlayServicesAvailable({}) ==\n"
-        "            com.google.android.gms.common.ConnectionResult.SUCCESS"
-    )
     # The first start
     tree.sub(
         f"{APP}/ApplicationModule.kt",
         "fun providesLocationTrackingSupport(): Boolean {\n"
         '        return BuildConfig.FLAVOR == "full"',
         "fun providesLocationTrackingSupport(@ApplicationContext context: Context): Boolean {\n"
-        f"        return {check.format('context')}",
+        f"        return {HAS_GOOGLE.format('context')}",
     )
     # The list of sensors
-    check = check.format("applicationContext")
+    check = HAS_GOOGLE.format("applicationContext")
     tree.after(
         f"{FULL_CODE}/sensors/LocationSensorManager.kt",
         "        get() = commonR.string.sensor_name_location\n",
@@ -676,7 +659,8 @@ def main(root: str) -> None:
     clean_manifest(tree)
     leave_out_parts(tree)
     choose_notifications(tree, values)
-    set_up_push(tree, values)
+    set_up_push(tree)
+    add_firebase(tree, values)
     guard_location(tree)
     keep_location_on(tree)
     turn_off_history(tree)

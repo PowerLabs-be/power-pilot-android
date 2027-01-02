@@ -1,6 +1,5 @@
 """The edits stop when Home Assistant changes the text they need."""
 
-import json
 from pathlib import Path
 import re
 import tempfile
@@ -67,8 +66,7 @@ FLAVOR = {
     <uses-permission android:name="com.google.android.gms.permission.CAR_FUEL" />
     <uses-permission android:name="com.google.android.gms.permission.CAR_MILEAGE" />
     <uses-permission android:name="com.google.android.gms.permission.CAR_SPEED" />
-    <application
-        android:name="io.homeassistant.companion.android.HomeAssistantApplication" >
+    <application>
         <meta-data android:name="io.sentry.auto-init" android:value="false" />
         <meta-data android:name="io.sentry.release" android:value="x" />
         <meta-data android:name="io.sentry.dsn" android:value="x" />
@@ -119,7 +117,12 @@ FLAVOR = {
         return {FULL}
     }}
 """,
-    f"{apply.FULL_CODE}/FullApplicationModule.kt": "FirebaseMessaging.getInstance().token.await()",
+    f"{apply.FULL_CODE}/FullApplicationModule.kt": """
+            MessagingToken(
+                try {
+                    FirebaseMessaging.getInstance().token.await()
+                } catch (e: Exception) {
+""",
     f"{apply.FULL_CODE}/sensors/LocationSensorManager.kt": """
     override val name: Int
         get() = commonR.string.sensor_name_location
@@ -152,14 +155,6 @@ FLAVOR = {
     "fullImplementation"(libs.play.services.wearable)
     "fullImplementation"(libs.wear.remote.interactions)
 """,
-    ".github/mock-google-services.json": json.dumps(
-        {
-            "client": [
-                {"client_info": {"android_client_info": {"package_name": name}}}
-                for name in ("official", "official.minimal")
-            ]
-        }
-    ),
 }
 # These go, or the ones of the minimal flavor take their place
 PARTS = {
@@ -289,20 +284,13 @@ class FlavorTest(unittest.TestCase):
     """Test what we take from the full flavor."""
 
     def setUp(self) -> None:
-        """Make a place for the file of our Firebase project."""
+        """Make a place for the trees."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        patch = mock.patch.object(apply, "FIREBASE", self.root / "google-services.json")
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def edit(
-        self,
-        files: dict[str, str],
-        *,
-        push: bool = False,
-        read_notifications: bool = False,
+        self, files: dict[str, str], *, read_notifications: bool = False
     ) -> apply.Tree:
         """Apply the edits for the flavor to some files."""
         tree = apply.Tree(Path(tempfile.mkdtemp(dir=self.root)))
@@ -310,13 +298,11 @@ class FlavorTest(unittest.TestCase):
             file = tree.root / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(text, encoding="utf-8")
-        values = pins.read() | {
-            "push": push,
-            "read_notifications": read_notifications,
-        }
+        values = pins.read() | {"read_notifications": read_notifications}
         apply.leave_out_parts(tree)
         apply.choose_notifications(tree, values)
-        apply.set_up_push(tree, values)
+        apply.set_up_push(tree)
+        apply.add_firebase(tree, values)
         apply.guard_location(tree)
         apply.keep_location_on(tree)
         apply.turn_off_history(tree)
@@ -337,15 +323,7 @@ class FlavorTest(unittest.TestCase):
         files = self.read(tree)
         for file, names in (
             (apply.MANIFEST, [".stays"]),
-            (
-                apply.FULL_MANIFEST,
-                [
-                    "io.homeassistant.companion.android.HomeAssistantApplication",
-                    "com.google.firebase.provider.FirebaseInitProvider",
-                    "stays",
-                    ".location.stays",
-                ],
-            ),
+            (apply.FULL_MANIFEST, ["stays", ".location.stays"]),
         ):
             self.assertEqual(re.findall(r'android:name="([^"]+)"', files[file]), names)
         libraries = {
@@ -381,57 +359,54 @@ class FlavorTest(unittest.TestCase):
                     allowed,
                 )
 
-    def test_without_push(self) -> None:
-        """No place asks for the flavor any more, and Firebase does not start."""
+    def test_notifications_without_google(self) -> None:
+        """Each place about notifications looks at the phone, instead of the flavor."""
         files = self.read(self.edit(FLAVOR | PARTS | EMPTY))
         for name, text in files.items():
             self.assertNotIn("BuildConfig.FLAVOR", text, name)
-            self.assertNotIn("FirebaseMessaging", text, name)
-        views = files[f"{apply.APP}/settings/websocket/views/WebsocketSettingView.kt"]
-        self.assertEqual(views, '"minimal" == "full"\n' * 4)
-        self.assertRegex(
-            files[apply.FULL_MANIFEST],
-            r'FirebaseInitProvider"\n +tools:node="remove" />\n',
+        phone = re.compile(
+            r"\(if \([\w.]+\.getInstance\(\)\s+\.isGooglePlayServicesAvailable\("
+            r"com\.google\.firebase\.FirebaseApp\.getInstance\(\)\.applicationContext\)"
+            r' ==\s+[\w.]+\.SUCCESS\) "full" else "minimal"\) == "full"'
         )
-        project = json.loads(files[f"{apply.FULL}/google-services.json"])
-        names = re.findall(r"'package_name': '(.*?)'", str(project))
-        self.assertEqual(names, [pins.read()["application_id"]])
-
-    def test_with_push(self) -> None:
-        """A real address in pins.json brings the official code back, and our project."""
-        ours = f'{{"package_name": "{pins.read()["application_id"]}"}}'
-        apply.FIREBASE.write_text(ours, encoding="utf-8")
-        tree = self.edit(FLAVOR | PARTS | EMPTY, push=True)
-        tree.check()
-        files = self.read(tree)
-        self.assertEqual(files[f"{apply.FULL}/google-services.json"], ours)
-        self.assertNotIn("FirebaseInitProvider", files[apply.FULL_MANIFEST])
-        asks = {Path(name).stem for name, text in files.items() if FULL in text}
+        found = {
+            Path(name).stem: len(phone.findall(text))
+            for name, text in files.items()
+            if phone.search(text)
+        }
         self.assertEqual(
-            asks,
+            found,
             {
-                "ApplicationModule",
-                "SettingViewModel",
-                "SettingsFragment",
-                "WebsocketManager",
-                "WebsocketSettingView",
+                "ApplicationModule": 1,
+                "SettingViewModel": 1,
+                "SettingsFragment": 1,
+                "WebsocketManager": 1,
+                "WebsocketSettingView": 4,
             },
         )
-        for name in (
-            f"{apply.FULL_CODE}/FullApplicationModule.kt",
-            f"{apply.APP}/settings/SettingViewModel.kt",
-            f"{apply.APP}/settings/websocket/views/WebsocketSettingView.kt",
-        ):
-            self.assertEqual(files[name], FLAVOR[name])
 
-    def test_push_without_our_project(self) -> None:
-        """A real address needs the file of Firebase, with the id of this app."""
+    def test_push_token(self) -> None:
+        """Only a phone with the services of Google asks Google for a push token."""
+        files = self.read(self.edit(FLAVOR | PARTS | EMPTY))
+        self.assertRegex(
+            files[f"{apply.FULL_CODE}/FullApplicationModule.kt"],
+            r"try \{\s+if \([\w.]+\(\)\s+\.isGooglePlayServicesAvailable\([\w.()]+\) ==\s+"
+            r"[\w.]+\.SUCCESS\) FirebaseMessaging\.getInstance\(\)\.token\.await\(\) "
+            r'else ""\s+\} catch',
+        )
+
+    def test_firebase(self) -> None:
+        """The build gets the file of our project, and it has to have this app."""
+        target = f"{apply.FULL}/google-services.json"
+        files = self.read(self.edit(FLAVOR | PARTS | EMPTY))
+        self.assertEqual(files[target], pins.FIREBASE.read_text("utf-8"))
         for content in (None, '{"package_name": "another.app"}'):
+            file = self.root / "google-services.json"
             if content:
-                apply.FIREBASE.write_text(content, encoding="utf-8")
-            with self.subTest(content):
-                (error,) = self.edit(FLAVOR | PARTS | EMPTY, push=True).errors
-                self.assertIn("google-services.json: push_url in pins.json is a", error)
+                file.write_text(content, encoding="utf-8")
+            with self.subTest(content), mock.patch.object(pins, "FIREBASE", file):
+                (error,) = self.edit(FLAVOR | PARTS | EMPTY).errors
+                self.assertIn("google-services.json: this file of our Fire", error)
                 self.assertIn(pins.read()["application_id"], error)
 
     def test_phone_without_google(self) -> None:
@@ -450,8 +425,7 @@ class FlavorTest(unittest.TestCase):
             (f"{apply.APP}/sensors/GeocodeSensorManager.kt", "applicationContext"),
         ):
             with self.subTest(name):
-                self.assertEqual(files[name].count("isGooglePlayServicesAvailable"), 1)
-                self.assertIn(f"Available({context}) ==\n", files[name])
+                self.assertEqual(files[name].count(f"Available({context}) ==\n"), 1)
 
     def test_location_stays_on(self) -> None:
         """The answer to the questions of Android decides it, before the next screen."""
@@ -475,9 +449,10 @@ class FlavorTest(unittest.TestCase):
         """Each word that an edit needs gives an error with the name of its file."""
         word = re.compile(
             r'android:name="(?!\.?(?:location\.)?stays)[^"]+"|BuildConfig\.FLAVOR'
-            r"|libs\.(?!stays)|aboutLibraries|FirebaseMessaging|sensor_name_location"
+            r"|libs\.(?!stays)|aboutLibraries|sensor_name_location"
             r"|isAutomotive\(\)|provides\w+|notification_rate_limit"
             r"|Geocoder|onPermissionResult|mediaSession|PREF_LOCATION_HISTORY_DISABLED"
+            r"|FirebaseMessaging"
         )
         count = 0
         for name, text in FLAVOR.items():

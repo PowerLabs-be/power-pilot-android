@@ -28,10 +28,10 @@
       "de": "{name} funktioniert noch nicht mit einer Smartwatch"
     },
     "play_services_unavailable_full_flavor": {
-      "en": "Without Google Play services, {name} can't share your location and activity. Everything else works.",
-      "nl": "Zonder Google Play-services kan {name} je locatie en activiteit niet delen. De rest werkt wel.",
-      "fr": "Sans les services Google Play, {name} ne peut pas partager votre position et votre activité. Tout le reste fonctionne.",
-      "de": "Ohne Google Play-Dienste kann {name} deinen Standort und deine Aktivität nicht teilen. Alles andere funktioniert."
+      "en": "Without Google Play services, {name} can't share your location and activity. Notifications only arrive while the app can reach your server.",
+      "nl": "Zonder Google Play-services kan {name} je locatie en activiteit niet delen. Notificaties komen alleen aan als de app je server kan bereiken.",
+      "fr": "Sans les services Google Play, {name} ne peut pas partager votre position et votre activité. Les notifications n'arrivent que lorsque l'application peut joindre votre serveur.",
+      "de": "Ohne Google Play-Dienste kann {name} deinen Standort und deine Aktivität nicht teilen. Benachrichtigungen kommen nur an, wenn die App deinen Server erreichen kann."
     },
     "location_sharing_content": {
       "en": "Automations can use your location, for example to turn off the heating when you leave home. For this, {name} collects the location of this device and sends it to your own server, even when the app is closed or not in use.\n\nAway from home, it goes over the internet. The app sends it to nobody else, not even to us. Sharing it also helps to keep the connection to your server secure. You can turn this off later in the settings.",

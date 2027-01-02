@@ -1,0 +1,54 @@
+{
+  "project_info": {
+    "project_number": "283596427416",
+    "project_id": "power-pilot-app",
+    "storage_bucket": "power-pilot-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:283596427416:android:f0d9e3047530cadd8640ed",
+        "android_client_info": {
+          "package_name": "be.powerlabs.powerpilot"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBBVgct75BsQESmkIWGnggGECMVfiEt56s"
+        },
+        {
+          "current_key": "AIzaSyCXdBl_eV1L2Jf0S6apNADIAHDZpXIHwOk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:283596427416:android:e827c56d3989cf008640ed",
+        "android_client_info": {
+          "package_name": "be.powerlabs.powerpilot.test"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBBVgct75BsQESmkIWGnggGECMVfiEt56s"
+        },
+        {
+          "current_key": "AIzaSyCXdBl_eV1L2Jf0S6apNADIAHDZpXIHwOk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

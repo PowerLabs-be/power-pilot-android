@@ -12,6 +12,7 @@ import time
 from xml.etree import ElementTree
 
 SCREEN = "/data/local/tmp/screen.xml"
+GOOGLE = "com.google.android.gms"  # Google Play services
 
 
 @dataclass
@@ -52,11 +53,15 @@ class Phone:
         self.adb("wait-for-device")
         if self.app in self.shell("pm list packages"):
             self.adb("uninstall", self.app)
+        if f"package:{GOOGLE}" in self.shell("pm list packages -d").split():
+            self.google(on=True)  # After a test that stopped halfway
         self.adb("install", str(apk), timeout=300)
         for kind in ("window_animation", "transition_animation", "animator_duration"):
             self.shell(f"settings put global {kind}_scale 0")
         # Other apps can be slow on an emulator. A message about that covers ours.
         self.shell("settings put global hide_error_dialogs 1")
+        # Or the screen goes off while the test waits for a notification
+        self.shell("svc power stayon true")
         # Like the switch in the settings of Android, for all apps
         self.shell("cmd location set-location-enabled true")
         self.shell("cmd statusbar collapse")
@@ -70,8 +75,24 @@ class Phone:
         self.shell(f"am start -W -n {found.split()[-1]}")
 
     def stop(self) -> None:
-        """Stop the app, like Android does when it needs the memory."""
+        """Stop the app until somebody opens it, like "Force stop" in the settings."""
         self.shell(f"am force-stop {self.app}")
+
+    def close(self) -> None:
+        """End the app in the background, like Android does when it needs the memory.
+
+        Google can wake it up after this, and not after stop().
+        """
+        for _ in range(60):
+            self.shell(f"am kill {self.app}")
+            time.sleep(1)
+            if not self.shell(f"pidof {self.app} || true").strip():
+                return
+        raise SystemExit("FAILED: the app does not close")
+
+    def google(self, *, on: bool) -> None:
+        """Switch Google Play services on or off. Off is like a phone without Google."""
+        self.shell(f"pm {'enable' if on else 'disable-user --user 0'} {GOOGLE}")
 
     def items(self) -> list[Item]:
         """Return what is on the screen now, or nothing while it is moving."""
@@ -195,12 +216,32 @@ class Phone:
         """Return all notifications on the phone, with their texts."""
         return self.shell("dumpsys notification --noredact")
 
+    def from_google(self) -> int:
+        """Return how many notifications Google gave to the app, from its log."""
+        log = self.shell("logcat -d -s FirebaseCloudMessagingService")
+        return log.count("From: ")
+
+    def location_questions(self) -> int:
+        """Return how often the app was asked for its location, from its log."""
+        line = "MessagingManager.*: Request location update"
+        return int(self.shell(f"logcat -d | grep -c '{line}' || true"))
+
+    def why_no_token(self) -> str:
+        """Return what the app logged about its push token."""
+        names = re.compile(
+            "FirebaseMessaging|Firebase-Inst|FullApplicationModule|GooglePlayServicesUtil"
+        )
+        log = self.adb("logcat", "-d").decode(errors="replace").splitlines()
+        lines = [line for line in log if names.search(line) and "\tat " not in line]
+        return "\n".join(lines[-30:])
+
     def save_log(self) -> None:
         """Save the log of Android, and what it knows about the app and the location."""
         for name, command in (
             ("logcat", "logcat -b all -d"),
             ("app", f"dumpsys package {self.app}"),
             ("location", "dumpsys location"),
+            ("google", f"dumpsys activity service {GOOGLE}/.gcm.GcmService"),
         ):
             output = self.adb("shell", command, timeout=120)
             (self.folder / f"{name}.txt").write_bytes(output)

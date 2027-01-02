@@ -219,21 +219,34 @@ class CodeTest(unittest.TestCase):
 
     def test_addresses(self) -> None:
         """Notifications go to our address and never to the official one."""
-        ours = {VALUES["push_url"]}
+        ours = {VALUES["push_url"], "com.google.example.invalidpackage"}
         self.assertEqual(list(gate.check_addresses(ours, VALUES, "push_url")), [])
         self.assertEqual(len(list(gate.check_addresses(set(), VALUES, "push_url"))), 1)
-        for text in ("https://mobile-apps.home-assistant.io/x", "Lio/sentry/Sentry;"):
+        for text in (
+            "https://mobile-apps.home-assistant.io/x",
+            "https://push.invalid/api/x",
+            "1:1234567890:android:0123456789abcdef",
+            f"AIza{'x' * 35}",
+            "Lio/sentry/Sentry;",
+        ):
             with self.subTest(text):
                 findings = list(gate.check_addresses(ours | {text}, VALUES, "push_url"))
                 self.assertEqual(len(findings), 1)
+
+    def test_addresses_in_the_code(self) -> None:
+        """Also an address or a key that somebody puts in the code."""
+        code = 'val a = "https://push.invalid/x"\nval b = "AIza%s"' % ("x" * 35)
+        findings = check_source(write_source(self, {f"{CODE}/New.kt": code}))
+        for finding in ("a placeholder instead of", "uses a Firebase project in"):
+            self.assertEqual(sum(text.startswith(finding) for text in findings), 1)
 
 
 class FlavorTest(unittest.TestCase):
     """What the full flavor brings."""
 
-    def check(self, files: dict[str, str], *, push: bool = False) -> list[str]:
+    def check(self, files: dict[str, str]) -> list[str]:
         """Return what the gate finds."""
-        return list(gate.check_flavor(write_source(self, files), push))
+        return list(gate.check_flavor(write_source(self, files)))
 
     def test_good(self) -> None:
         """The libraries in the list, and the places that we know."""
@@ -266,7 +279,6 @@ class FlavorTest(unittest.TestCase):
         """A new place that asks for the flavor, or that uses a library."""
         for line, finding in (
             ("if (BuildConfig.FLAVOR == x)", "New.kt asks for the flavor"),
-            ("FirebaseMessaging.getInstance()", "New.kt asks Google for an address"),
             ("import io.sentry.Sentry", "statistics: io.sentry.Sentry"),
             ("import com.google.firebase.crashlytics.A", "for crash reports or stat"),
             ("import androidx.wear.a.B", "the official app on a watch: androidx.wear"),
@@ -281,18 +293,6 @@ class FlavorTest(unittest.TestCase):
                 with self.subTest(line, folder=folder):
                     (found,) = self.check({f"{folder}/New.kt": f"package a\n{line}\n"})
                     self.assertIn(finding, found)
-
-    def test_push(self) -> None:
-        """Some places may ask for the flavor, but only with a real address for push."""
-        files = {
-            f"{CODE}/WebsocketManager.kt": "if (BuildConfig.FLAVOR == x)",
-            f"{CODE}/Token.kt": "FirebaseMessaging.getInstance()",
-        }
-        self.assertEqual(self.check(files, push=True), [])
-        self.assertEqual(len(self.check(files)), 2)
-        self.assertEqual(
-            len(self.check({f"{CODE}/New.kt": "BuildConfig.FLAVOR"}, push=True)), 1
-        )
 
     def test_same_flavor_everywhere(self) -> None:
         """The workflow builds the flavor that the images and the gate look at."""
@@ -375,16 +375,87 @@ class ManifestTest(unittest.TestCase):
                 self.assertIn(f"<{tag}> {name}", found)
                 self.assertEqual(not list(gate.check_blocked(elements, True)), allowed)
 
-    def test_push(self) -> None:
-        """Firebase starts with a real address for push, and only then."""
+
+class FirebaseTest(unittest.TestCase):
+    """The project at Google that brings the notifications."""
+
+    def setUp(self) -> None:
+        """Read the file of our project, and what the build makes of it."""
+        self.project = json.loads(pins.FIREBASE.read_text("utf-8"))
         name = "com.google.firebase.provider.FirebaseInitProvider"
-        starts = [("provider", {"name": name})]
-        self.assertEqual(list(gate.check_push([], False)), [])
-        self.assertEqual(list(gate.check_push(starts, True)), [])
-        (found,) = gate.check_push(starts, False)
-        self.assertIn("Firebase starts, but", found)
-        (found,) = gate.check_push([], True)
+        self.elements = [("provider", {"name": name}), ("application", {})]
+        self.texts = {
+            ("gcm_defaultSenderId", "en"): "283596427416",
+            ("google_api_key", "en"): "AIzaSyBBVgct75BsQESmkIWGnggGECMVfiEt56s",
+            ("google_app_id", "en"): "1:283596427416:android:e827c56d3989cf008640ed",
+            ("project_id", "en"): "power-pilot-app",
+            ("other", "en"): "other",
+        }
+
+    def check(self, elements: list, found: dict) -> list[str]:
+        """Return what the gate finds in the finished test app."""
+        values = VALUES | {"application_id": "be.powerlabs.powerpilot.test"}
+        return list(gate.check_firebase(elements, found, self.project, values))
+
+    def test_our_apps(self) -> None:
+        """The file has the real app and the test app, and nothing else."""
+        names = re.findall(r'"package_name": "(.*)"', pins.FIREBASE.read_text("utf-8"))
+        real = VALUES["real_id"]
+        self.assertEqual(names, [real, f"{real}.test"])
+        self.assertEqual(list(gate.check_project(self.project, VALUES)), [])
+
+    def test_other_apps(self) -> None:
+        """An app of somebody else, also when its name starts like ours."""
+        for name in (gate.OFFICIAL_ID, f"{VALUES['real_id']}other"):
+            files = {
+                f"app/src/{folder}/google-services.json": json.dumps(
+                    {
+                        "client": [
+                            {
+                                "client_info": {
+                                    "android_client_info": {"package_name": i}
+                                }
+                            }
+                            for i in (VALUES["application_id"], name)
+                        ]
+                    }
+                )
+                for folder in ("full", "fullRelease")
+            }
+            with self.subTest(name):
+                found = [
+                    text
+                    for text in check_source(write_source(self, files))
+                    if text.startswith("google-services.json has")
+                ]
+                self.assertEqual(
+                    found,
+                    [f"google-services.json has an app that is not ours: {name}"] * 2,
+                )
+
+    def test_good(self) -> None:
+        """Firebase starts with our project. The values can also be set to off."""
+        self.assertEqual(self.check(self.elements, self.texts), [])
+        off = ("meta-data", {"name": gate._REPORTS, "value": "false"})
+        self.assertEqual(self.check([*self.elements, off], self.texts), [])
+
+    def test_wrong(self) -> None:
+        """Firebase does not start, sends reports, or has another project."""
+        (found,) = self.check(self.elements[1:], self.texts)
         self.assertIn("Firebase does not start", found)
+        for value in ("true", "0xffffffff"):
+            on = ("meta-data", {"name": gate._REPORTS, "value": value})
+            (found,) = self.check([*self.elements, on], self.texts)
+            self.assertIn("Firebase reports each notification to Google: deliv", found)
+        for key in list(self.texts)[:4]:
+            with self.subTest(key):
+                (found,) = self.check(self.elements, self.texts | {key: "another"})
+                self.assertRegex(
+                    found, f"^{key[0]} is another, .*json has {self.texts[key]}$"
+                )
+                rest = {name: text for name, text in self.texts.items() if name != key}
+                (found,) = self.check(self.elements, rest)
+                self.assertIn(f"{key[0]} is None", found)
 
 
 class AppTest(unittest.TestCase):
@@ -537,6 +608,14 @@ class ApkTest(unittest.TestCase):
                 found = [text for text in findings if "has a library for" in text]
                 self.assertEqual(len(found), 1)
                 self.assertIn(name.strip("[L;").replace("/", "."), found[0])
+
+    def test_firebase(self) -> None:
+        """The gate looks at Firebase in the finished app too."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            app = self.app(output=badging())
+            findings = list(gate.check_apk(app.path, app.aapt2))
+        self.assertIn("Firebase does not start, so Google can't bring", str(findings))
+        self.assertIn("project_id is None, google-services.json has", str(findings))
 
     def test_certificates(self) -> None:
         """Both kinds of signature, next to other data."""

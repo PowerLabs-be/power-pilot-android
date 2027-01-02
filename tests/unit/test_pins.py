@@ -45,20 +45,9 @@ class PinsTest(unittest.TestCase):
         real = read(test_id_suffix="", test_name_suffix="")
         self.assertEqual(test["application_id"], real["application_id"] + ".beta")
         self.assertEqual(test["app_name"], real["app_name"] + " Beta")
-        self.assertEqual(test["name"], real["name"])
-
-    def test_push(self) -> None:
-        """An address that can not exist is a placeholder. It takes both addresses."""
-        none = "https://push.invalid/x"
-        real = "https://push.example.com/x"
-        self.assertFalse(read(push_url=none, rate_limit_url=none)["push"])
-        self.assertTrue(read(push_url=real, rate_limit_url=real)["push"])
-        for push, limit in ((none, real), (real, none)):
-            with (
-                self.subTest(push),
-                self.assertRaisesRegex(SystemExit, "push_url and rate_limit_url"),
-            ):
-                read(push_url=push, rate_limit_url=limit)
+        for name in ("name", "real_id"):
+            self.assertEqual(test[name], real[name])
+        self.assertEqual(real["real_id"], real["application_id"])
 
     def test_github(self) -> None:
         """Every value is one line, as GitHub wants it."""
@@ -84,7 +73,7 @@ class PinsTest(unittest.TestCase):
             self.assertRegex(value, r"^[0-9a-f]{64}$", name)
         for name in ("site_url", "push_url", "rate_limit_url"):
             self.assertTrue(pinned[name].startswith("https://"), name)
-            self.assertNotIn("home-assistant", pinned[name])
+            self.assertNotRegex(pinned[name], r"home-assistant|\.invalid")
         self.assertRegex(pins.read()["application_id"], r"^[a-z]\w*(\.[a-z]\w*)+$")
 
     def test_name_is_in_no_other_place(self) -> None:
@@ -92,7 +81,7 @@ class PinsTest(unittest.TestCase):
         values = pins.read()
         for file in sorted((ROOT / "transform").glob("*.py")):
             code = re.sub(r'""".*?"""|#[^\n]*', "", file.read_text("utf-8"), flags=re.S)
-            for name in ("application_id", "site_url", "push_url"):
+            for name in ("real_id", "site_url", "push_url", "rate_limit_url"):
                 self.assertNotIn(values[name], code, file.name)
             if file.name not in ("apply.py", "texts.py"):
                 self.assertNotIn(values["name"], code, file.name)

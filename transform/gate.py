@@ -93,6 +93,11 @@ ALLOWED_NAMES = {
 # "Home Assistant" itself may only be the whole string
 _WHOLE_ONLY = {"Home Assistant"}
 OFFICIAL_PUSH = "mobile-apps.home-assistant.io"
+# A Firebase project in the code: the id of an app, or a key. Ours is not there, but
+# in the file google-services.json
+_PROJECT = re.compile(r"\b\d:\d+:android:[0-9a-f]+|AIza[\w-]{35}")
+# Lets Firebase send to Google when each notification arrives. It is off without this
+_REPORTS = "delivery_metrics_exported_to_big_query_enabled"
 OFFICIAL_ID = "io.homeassistant.companion.android"
 # Every permission that the app may ask for. A store asks a reason for some, so a
 # new one needs a decision.
@@ -115,8 +120,7 @@ PERMISSIONS = {
     """.split()
 } | {
     "com.android.alarm.permission.SET_ALARM",
-    # For Firebase, also as long as it does not start
-    "com.google.android.c2dm.permission.RECEIVE",
+    "com.google.android.c2dm.permission.RECEIVE",  # For Firebase
     "com.google.android.gms.permission.ACTIVITY_RECOGNITION",
 }
 # Every library that is only in the full flavor. Most of Google's are not open source
@@ -145,14 +149,6 @@ FLAVOR_CHECKS = {
         "DomainListScreen.kt",
         "MainVehicleScreen.kt",
     },
-}
-# These too, but only when Google passes notifications on
-_PUSH_CHECKS = {
-    "ApplicationModule.kt",
-    "SettingViewModel.kt",
-    "SettingsFragment.kt",
-    "WebsocketManager.kt",
-    "WebsocketSettingView.kt",
 }
 
 
@@ -282,6 +278,12 @@ def check_addresses(strings: set[str], values: dict, *names: str) -> Iterator[st
     if any(OFFICIAL_PUSH in text for text in strings):
         yield f"still uses {OFFICIAL_PUSH}"
     for text in sorted(strings):
+        # Names that end in .invalid never exist
+        if re.search(r"//[^/]*\.invalid\b", text):
+            yield f"a placeholder instead of an address: {text[:160]!r}"
+        if _PROJECT.search(text):
+            yield f"uses a Firebase project in the code: {text[:160]!r}"
+    for text in sorted(strings):
         if re.search(r"\bL?io[./]sentry[./]|sentry\.io", text):
             yield f"has the crash reports of Sentry: {text[:80]!r}"
             return
@@ -305,14 +307,36 @@ def check_blocked(elements: list, read_notifications: bool) -> Iterator[str]:
             yield f"Google blocks an app from a website that has this: <{tag}> {name}"
 
 
-def check_push(elements: list, push: bool) -> Iterator[str]:
-    """Check that Firebase only starts when there is an address for push."""
-    name = "com.google.firebase.provider.FirebaseInitProvider"
-    starts = ("provider", name) in {(tag, v.get("name")) for tag, v in elements}
-    if starts and not push:
-        yield "Firebase starts, but push_url in pins.json is a placeholder"
-    if push and not starts:
-        yield "Firebase does not start, and push_url in pins.json is a real address"
+def check_project(project: dict, values: dict) -> Iterator[str]:
+    """Check that google-services.json has no other apps than ours."""
+    for client in project["client"]:
+        name = client["client_info"]["android_client_info"]["package_name"]
+        if name != values["real_id"] and not name.startswith(f"{values['real_id']}."):
+            yield f"google-services.json has an app that is not ours: {name}"
+
+
+def check_firebase(
+    elements: list, found: dict, project: dict, values: dict
+) -> Iterator[str]:
+    """Check that Firebase starts with our project, and with its reports off."""
+    settings = {item.get("name"): item.get("value") for _, item in elements}
+    if "com.google.firebase.provider.FirebaseInitProvider" not in settings:
+        yield "Firebase does not start, so Google can't bring notifications"
+    if settings.get(_REPORTS) in ("true", "0xffffffff"):
+        yield f"Firebase reports each notification to Google: {_REPORTS}"
+    # The build turns google-services.json into texts
+    for client in project["client"]:
+        info = client["client_info"]
+        if info["android_client_info"]["package_name"] != values["application_id"]:
+            continue
+        for key, wanted in (
+            ("gcm_defaultSenderId", project["project_info"]["project_number"]),
+            ("google_api_key", client["api_key"][0]["current_key"]),
+            ("google_app_id", info["mobilesdk_app_id"]),
+            ("project_id", project["project_info"]["project_id"]),
+        ):
+            if (text := found.get((key, "en"))) != wanted:
+                yield f"{key} is {text}, google-services.json has {wanted}"
 
 
 # The source
@@ -349,7 +373,7 @@ def source_manifest(text: str) -> list[tuple[str, dict[str, str]]]:
     ]
 
 
-def check_flavor(root: Path, push: bool) -> Iterator[str]:
+def check_flavor(root: Path) -> Iterator[str]:
     """Check what the full flavor has more than the minimal one."""
     build = (
         "app/build.gradle.kts",
@@ -368,7 +392,7 @@ def check_flavor(root: Path, push: bool) -> Iterator[str]:
         yield f"new library in the full flavor: {name}"
     for name in sorted(LIBRARIES - found):
         yield f"library is gone, remove it from LIBRARIES: {name}"
-    allowed = set().union(*FLAVOR_CHECKS.values(), _PUSH_CHECKS if push else ())
+    allowed = set().union(*FLAVOR_CHECKS.values())
     imports = set()
     for folder in images.ROOTS:
         for file in sorted((root / folder).rglob("*.kt")):
@@ -376,8 +400,6 @@ def check_flavor(root: Path, push: bool) -> Iterator[str]:
             imports.update(re.findall(r"^import ([\w.]+)", code, re.MULTILINE))
             if "BuildConfig.FLAVOR" in code and file.name not in allowed:
                 yield f"{file.name} asks for the flavor, see FLAVOR_CHECKS"
-            if "FirebaseMessaging.getInstance" in code and not push:
-                yield f"{file.name} asks Google for an address for push"
     yield from check_libraries(imports)
 
 
@@ -410,7 +432,9 @@ def check_source(root: Path) -> Iterator[str]:
     print(f"found {len(found)} texts and {len(strings)} strings in the code")
     yield from check_code(strings)
     yield from check_images(images.find(root))
-    yield from check_flavor(root, values["push"])
+    yield from check_flavor(root)
+    for file in sorted((root / "app").rglob("google-services.json")):
+        yield from check_project(json.loads(file.read_text("utf-8")), values)
     for folder in ("app/src/main", "app/src/full", "common/src/main"):
         file = root / folder / "AndroidManifest.xml"
         manifest = source_manifest(file.read_text("utf-8"))
@@ -418,7 +442,9 @@ def check_source(root: Path) -> Iterator[str]:
         yield from check_blocked(manifest, values["read_notifications"])
     settings = (root / "gradle.properties").read_text("utf-8")
     addresses = {line.partition("=")[2] for line in settings.splitlines()}
-    yield from check_addresses(addresses, values, "push_url", "rate_limit_url")
+    yield from check_addresses(
+        addresses | strings, values, "push_url", "rate_limit_url"
+    )
 
 
 # The finished app
@@ -467,7 +493,6 @@ def check_apk(file: Path, aapt2: str) -> Iterator[str]:
     manifest = app.manifest()
     yield from check_manifest(manifest, values["application_id"])
     yield from check_blocked(manifest, values["read_notifications"])
-    yield from check_push(manifest, values["push"])
     known = texts.RENAME | texts.OWN.keys() | texts.KEEP
     found = {}
     licences = ""
@@ -483,6 +508,8 @@ def check_apk(file: Path, aapt2: str) -> Iterator[str]:
             else:
                 other.add(value)
     yield from check_texts(found, values)
+    project = json.loads(pins.FIREBASE.read_text("utf-8"))
+    yield from check_firebase(manifest, found, project, values)
     strings = app.code_strings()
     names = app.zip.namelist()
     # Layouts and menus can have a text or a link too

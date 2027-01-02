@@ -414,6 +414,25 @@ def leave_out_parts(tree: Tree) -> None:
     )
 
 
+def choose_notifications(tree: Tree, values: dict) -> None:
+    """Choose if the app may read the notifications of other apps.
+
+    Google blocks an app that can do that, when somebody downloads it from a website:
+    https://developers.google.com/android/play-protect/warning-dev-guidance
+    So that is for the store. With read_notifications in pins.json, the official code
+    stays as it is.
+    """
+    if values["read_notifications"]:
+        return
+    tree.drop_element(MANIFEST, "service", '".sensors.NotificationSensorManager"')
+    tree.sub(
+        f"{APP}/sensors/NotificationListenerSensorManager.kt",
+        "return listOf(lastNotification, lastRemovedNotification, "
+        "activeNotificationCount, mediaSession)",
+        "return emptyList()",
+    )
+
+
 def set_up_push(tree: Tree, values: dict) -> None:
     """Choose how notifications arrive, push_url in pins.json decides it.
 
@@ -656,6 +675,7 @@ def main(root: str) -> None:
     set_addresses(tree, values)
     clean_manifest(tree)
     leave_out_parts(tree)
+    choose_notifications(tree, values)
     set_up_push(tree, values)
     guard_location(tree)
     keep_location_on(tree)

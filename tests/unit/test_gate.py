@@ -360,6 +360,21 @@ class ManifestTest(unittest.TestCase):
                 (found,) = gate.check_manifest([(tag, values)], APP_ID)
                 self.assertIn(finding, found)
 
+    def test_blocked(self) -> None:
+        """What Google blocks, and the one thing that pins.json can allow."""
+        listener = "android.service.notification.NotificationListenerService"
+        for tag, name, allowed in (
+            ("action", listener, True),
+            ("action", "android.accessibilityservice.AccessibilityService", False),
+            ("uses-permission", "android.permission.READ_SMS", False),
+            ("uses-permission", "android.permission.RECEIVE_SMS", False),
+        ):
+            with self.subTest(name):
+                elements = [(tag, {"name": name}), ("application", {})]
+                (found,) = gate.check_blocked(elements, False)
+                self.assertIn(f"<{tag}> {name}", found)
+                self.assertEqual(not list(gate.check_blocked(elements, True)), allowed)
+
     def test_push(self) -> None:
         """Firebase starts with a real address for push, and only then."""
         name = "com.google.firebase.provider.FirebaseInitProvider"

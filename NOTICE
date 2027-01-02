@@ -12,8 +12,8 @@ official source during the build:
 - the application id, the product name, the icons and the texts are changed
 - links for support, privacy and release notes go to Power Labs
 - notifications never go to servers of Home Assistant
-- crash reports, health data, the list of all apps, Android Auto, Matter, Thread and
-  the parts for a watch are left out
+- crash reports, health data, the list of all apps, the notifications of other apps,
+  Android Auto, Matter, Thread and the parts for a watch are left out
 - the loading screen is another one
 
 The finished app also has libraries of Google that are not open source, such as

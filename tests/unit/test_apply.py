@@ -297,15 +297,26 @@ class FlavorTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def edit(self, files: dict[str, str], *, push: bool = False) -> apply.Tree:
+    def edit(
+        self,
+        files: dict[str, str],
+        *,
+        push: bool = False,
+        read_notifications: bool = False,
+    ) -> apply.Tree:
         """Apply the edits for the flavor to some files."""
         tree = apply.Tree(Path(tempfile.mkdtemp(dir=self.root)))
         for name, text in files.items():
             file = tree.root / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(text, encoding="utf-8")
+        values = pins.read() | {
+            "push": push,
+            "read_notifications": read_notifications,
+        }
         apply.leave_out_parts(tree)
-        apply.set_up_push(tree, pins.read() | {"push": push})
+        apply.choose_notifications(tree, values)
+        apply.set_up_push(tree, values)
         apply.guard_location(tree)
         apply.keep_location_on(tree)
         apply.turn_off_history(tree)
@@ -357,10 +368,18 @@ class FlavorTest(unittest.TestCase):
         self.assertFalse([name for name in files if f"{apply.FULL}/res" in name])
 
     def test_notifications_of_other_apps(self) -> None:
-        """The app does not offer to read them."""
-        files = self.read(self.edit(FLAVOR | PARTS | EMPTY))
+        """The app can't read them, or has the official code when pins.json says so."""
         sensors = f"{apply.APP}/sensors/NotificationListenerSensorManager.kt"
-        self.assertEqual(files[sensors], "return emptyList()")
+        for allowed, code in ((False, "return emptyList()"), (True, FLAVOR[sensors])):
+            with self.subTest(read_notifications=allowed):
+                tree = self.edit(FLAVOR | PARTS | EMPTY, read_notifications=allowed)
+                tree.check()
+                files = self.read(tree)
+                self.assertEqual(files[sensors], code)
+                self.assertEqual(
+                    ".sensors.NotificationSensorManager" in files[apply.MANIFEST],
+                    allowed,
+                )
 
     def test_without_push(self) -> None:
         """No place asks for the flavor any more, and Firebase does not start."""

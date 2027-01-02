@@ -264,11 +264,6 @@ def check_manifest(elements: list, app_id: str) -> Iterator[str]:
             ("crash reports", r"(?i)sentry"),
             ("a watch", r"(?i)wear"),
             ("Matter", r"\.matter\.|gms\.home\b|gms\.metadata\b"),
-            (
-                "Google blocks this app when it comes from a website",
-                r"NotificationListenerService|AccessibilityService"
-                r"|permission\.(?:READ|RECEIVE)_SMS",
-            ),
         ):
             if re.search(pattern, name or host):
                 yield f"{what}: <{tag}> {name or host}"
@@ -298,6 +293,16 @@ def check_libraries(names: set[str]) -> Iterator[str]:
         library = re.compile(rf"(?:{pattern})\.")
         if found := sorted(name for name in names if library.match(name)):
             yield f"has a library for {what}: {found[0]}"
+
+
+def check_blocked(elements: list, read_notifications: bool) -> Iterator[str]:
+    """Check for what Google blocks in an app that comes from a website."""
+    pattern = r"AccessibilityService|permission\.(?:READ|RECEIVE)_SMS"
+    if not read_notifications:
+        pattern += "|NotificationListenerService"
+    for tag, values in elements:
+        if re.search(pattern, name := values.get("name", "")):
+            yield f"Google blocks an app from a website that has this: <{tag}> {name}"
 
 
 def check_push(elements: list, push: bool) -> Iterator[str]:
@@ -408,9 +413,9 @@ def check_source(root: Path) -> Iterator[str]:
     yield from check_flavor(root, values["push"])
     for folder in ("app/src/main", "app/src/full", "common/src/main"):
         file = root / folder / "AndroidManifest.xml"
-        yield from check_manifest(
-            source_manifest(file.read_text("utf-8")), values["application_id"]
-        )
+        manifest = source_manifest(file.read_text("utf-8"))
+        yield from check_manifest(manifest, values["application_id"])
+        yield from check_blocked(manifest, values["read_notifications"])
     settings = (root / "gradle.properties").read_text("utf-8")
     addresses = {line.partition("=")[2] for line in settings.splitlines()}
     yield from check_addresses(addresses, values, "push_url", "rate_limit_url")
@@ -461,6 +466,7 @@ def check_apk(file: Path, aapt2: str) -> Iterator[str]:
     yield from check_badging(app.badging(), values)
     manifest = app.manifest()
     yield from check_manifest(manifest, values["application_id"])
+    yield from check_blocked(manifest, values["read_notifications"])
     yield from check_push(manifest, values["push"])
     known = texts.RENAME | texts.OWN.keys() | texts.KEEP
     found = {}

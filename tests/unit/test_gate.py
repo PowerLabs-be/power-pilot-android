@@ -353,23 +353,27 @@ class ManifestTest(unittest.TestCase):
             ("activity", {"name": ".matter.MatterCommissioningActivity"}, "Matter"),
             ("action", {"name": "com.google.android.gms.home.matter.X"}, "Matter"),
             ("meta-data", {"name": "io.sentry.dsn"}, "crash reports"),
-            (
-                "action",
-                {"name": "android.service.notification.NotificationListenerService"},
-                "blocks",
-            ),
-            (
-                "action",
-                {"name": "android.accessibilityservice.AccessibilityService"},
-                "blocks",
-            ),
-            ("uses-permission", {"name": "android.permission.RECEIVE_SMS"}, "blocks"),
             ("provider", {"authorities": f"{gate.OFFICIAL_ID}.provider"}, "clashes"),
             ("application", {"debuggable": "true"}, "debug build"),
         ):
             with self.subTest(finding, values=values):
                 (found,) = gate.check_manifest([(tag, values)], APP_ID)
                 self.assertIn(finding, found)
+
+    def test_blocked(self) -> None:
+        """What Google blocks, and the one thing that pins.json can allow."""
+        listener = "android.service.notification.NotificationListenerService"
+        for tag, name, allowed in (
+            ("action", listener, True),
+            ("action", "android.accessibilityservice.AccessibilityService", False),
+            ("uses-permission", "android.permission.READ_SMS", False),
+            ("uses-permission", "android.permission.RECEIVE_SMS", False),
+        ):
+            with self.subTest(name):
+                elements = [(tag, {"name": name}), ("application", {})]
+                (found,) = gate.check_blocked(elements, False)
+                self.assertIn(f"<{tag}> {name}", found)
+                self.assertEqual(not list(gate.check_blocked(elements, True)), allowed)
 
     def test_push(self) -> None:
         """Firebase starts with a real address for push, and only then."""

@@ -45,6 +45,8 @@ def read(file: Path = FILE) -> dict:
         "push": push,
         "push_url": pins["push_url"],
         "rate_limit_url": pins["rate_limit_url"],
+        # Of other apps. True is only possible for an app that comes from the store
+        "read_notifications": pins["read_notifications"],
     }
 
 

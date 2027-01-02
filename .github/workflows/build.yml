@@ -88,10 +88,10 @@ jobs:
           VERSION_CODE="$(python3 pins.py version_code)"
           export VERSION_CODE
           cd work/app
-          ./gradlew --console=plain :app:assembleMinimalRelease
+          ./gradlew --console=plain :app:assembleFullRelease
       - name: Check the finished app
         run: |
-          mv work/app/app/build/outputs/apk/minimal/release/app-minimal-release.apk app.apk
+          mv work/app/app/build/outputs/apk/full/release/app-full-release.apk app.apk
           tools="$(printf '%s\n' "$ANDROID_HOME"/build-tools/* | sort --version-sort | tail -n 1)"
           python3 transform/gate.py apk app.apk --aapt2 "$tools/aapt2"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 
 sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent)]
@@ -24,6 +25,14 @@ APP = "app/src/main/kotlin/io/homeassistant/companion/android"
 COMMON = "common/src/main/kotlin/io/homeassistant/companion/android"
 GRADLE = "build-logic/convention/src/main/kotlin"
 MANIFEST = "app/src/main/AndroidManifest.xml"
+# The official app comes in two flavors. We build "full", the one that uses the
+# services of Google on the phone
+FULL = "app/src/full"
+MINIMAL = "app/src/minimal"
+FULL_CODE = f"{FULL}/kotlin/io/homeassistant/companion/android"
+FULL_MANIFEST = f"{FULL}/AndroidManifest.xml"
+# The file of our own Firebase project, once it exists
+FIREBASE = Path(__file__).parent.parent / "google-services.json"
 OVERLAY = Path(__file__).parent / "overlay"
 # The files in overlay/ replace these versions of the official ones
 REPLACED = {
@@ -108,6 +117,35 @@ class Tree:
 
         self._edit(file, 1, f"{first}(...) with {part}", edit)
 
+    def remove(self, path: str) -> None:
+        """Remove a file, or a folder with everything in it."""
+        target = self.root / path
+        if target.is_dir():
+            shutil.rmtree(target)
+        elif target.is_file():
+            target.unlink()
+        else:
+            self.errors.append(f"{path}: this file is gone")
+
+    def use_minimal(self, part: str) -> None:
+        """Use a part of the minimal flavor, where it does nothing, in the full one."""
+        source, target = (
+            self.root / flavor / "kotlin/io/homeassistant/companion/android" / part
+            for flavor in (MINIMAL, FULL)
+        )
+        if not source.exists():
+            self.errors.append(f"{source.relative_to(self.root)}: this file is gone")
+            return
+        self.remove(str(target.relative_to(self.root)))
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copyfile(source, target)
+
+    def act_minimal(self, file: str, text: str, count: int = 1) -> None:
+        """Let a place that asks for the flavor act like in the minimal one."""
+        self.sub(file, text, text.replace("BuildConfig.FLAVOR", '"minimal"'), count)
+
     def check(self) -> None:
         """Stop when an edit did not fit."""
         if self.errors:
@@ -133,9 +171,8 @@ def set_identity(tree: Tree, values: dict) -> None:
         f'val versionName = "{version}"',
     )
     file = f"{GRADLE}/AndroidFullMinimalFlavorConventionPlugin.kt"
-    tree.sub(file, 'applicationIdSuffix = ".minimal"', 'applicationIdSuffix = ""')
-    tree.sub(file, 'versionNameSuffix = "-minimal"', 'versionNameSuffix = ""')
-    # The apps that an NFC tag can open. Both flavors have the same id now
+    tree.sub(file, 'versionNameSuffix = "-full"', 'versionNameSuffix = ""')
+    # The apps that an NFC tag can open. We have no second flavor
     tree.sub(
         file,
         "val values = productFlavors.joinToString {\n"
@@ -158,19 +195,6 @@ def set_identity(tree: Tree, values: dict) -> None:
         f'APP_ID = "{app_id}"',
     )
     tree.sub(file, 'APP_NAME = "Home Assistant"', f'APP_NAME = "{values["name"]}"')
-    # The build wants this file, although this flavor does not use Firebase. The
-    # official repository has an example without any secret.
-    example = tree.root / ".github/mock-google-services.json"
-    if example.is_file():
-        clients = json.loads(example.read_text("utf-8"))
-        for client in clients["client"]:
-            client["client_info"]["android_client_info"]["package_name"] = app_id
-        del clients["client"][1:]
-        (tree.root / "app/src/minimal/google-services.json").write_text(
-            json.dumps(clients, indent=2) + "\n", encoding="utf-8"
-        )
-    else:
-        tree.errors.append(".github/mock-google-services.json: this file is gone")
 
 
 def set_addresses(tree: Tree, values: dict) -> None:
@@ -220,6 +244,12 @@ def set_addresses(tree: Tree, values: dict) -> None:
         "https://github.com/home-assistant/android/issues/new",
         site,
     )
+    # About the two flavors of the official app, for a phone without Google
+    tree.sub(
+        f"{APP}/util/PlayServicesAvailability.kt",
+        "https://companion.home-assistant.io/docs/core/android-flavors/",
+        site,
+    )
     # One button for help instead of the documentation, forum, chat and GitHub
     file = f"{APP}/frontend/error/FrontendConnectionErrorScreen.kt"
     tree.sub(
@@ -237,11 +267,7 @@ def set_addresses(tree: Tree, values: dict) -> None:
 
 
 def clean_manifest(tree: Tree) -> None:
-    """Remove what a store does not allow us, or what can not work for us.
-
-    The part for Android Auto is in the manifest of the full flavor. We do not
-    build that one, and gate.py stops when it comes back.
-    """
+    """Remove what a store does not allow us, or what can not work for us."""
     # Android asks these websites if the app may open their links, and they only
     # know the official app. homeassistant:// and scanned NFC tags keep working.
     tree.drop_element(MANIFEST, "intent-filter", '"my.home-assistant.io"', 2)
@@ -273,6 +299,7 @@ def clean_manifest(tree: Tree) -> None:
     tree.drop_lines(MANIFEST, '"android.permission.health.', 26)
     tree.drop_element(MANIFEST, "activity", "HealthConnectPermissionActivity")
     tree.drop_element(MANIFEST, "activity-alias", "HealthConnectPermissionActivity")
+    tree.drop_lines(FULL_MANIFEST, '"com.google.android.apps.healthdata"', 1)
     tree.sub(
         f"{APP}/sensors/HealthConnectSensorManager.kt",
         "return HealthConnectClient.getSdkStatus(applicationContext) "
@@ -303,6 +330,224 @@ def clean_manifest(tree: Tree) -> None:
         "        <receiver\n"
         '            android:name="androidx.car.app.notification.CarAppNotificationBroadcastReceiver"\n'
         '            tools:node="remove" />\n',
+    )
+
+
+def leave_out_parts(tree: Tree) -> None:
+    """Leave out what the full flavor has and we do not want, with its libraries.
+
+    The minimal flavor has most of these parts too, but empty. With those, the rest
+    of the app does not notice.
+    """
+    # Crash reports. The ones of the official app go to Home Assistant
+    tree.use_minimal("CrashHandling.kt")
+    tree.drop_lines(FULL_MANIFEST, '"io.sentry.', 3)
+    settings = f"{APP}/settings/SettingsFragment.kt"
+    tree.act_minimal(settings, 'it.isVisible = BuildConfig.FLAVOR == "full"')
+    # Everything for a watch. It looks for the official app on the watch, and answers
+    # what that one asks
+    tree.use_minimal("settings/wear")
+    tree.remove(f"{FULL_CODE}/onboarding/WearOnboardingListener.kt")
+    tree.remove(f"{FULL_CODE}/data/wear")
+    tree.remove(f"{FULL}/res/values/wear.xml")
+    tree.remove(f"{FULL}/res/raw/wear_keep.xml")
+    tree.drop_element(MANIFEST, "activity", '".settings.wear.SettingsWearActivity"')
+    tree.drop_element(
+        MANIFEST, "activity", '".settings.wear.views.SettingsWearMainView"'
+    )
+    tree.drop_element(MANIFEST, "service", '".onboarding.WearOnboardingListener"')
+    tree.drop_element(FULL_MANIFEST, "service", '".data.wear.WearDnsRequestListener"')
+    # Matter and Thread. Google wants to know an app before it may add Matter devices,
+    # and has to approve it before it may store a Thread network:
+    # https://developers.home.google.com/matter/apis/home/commissioning
+    # https://developers.home.google.com/thread
+    for part in ("matter", "thread"):
+        tree.use_minimal(part)
+    tree.drop_element(
+        FULL_MANIFEST, "activity", '".matter.MatterCommissioningActivity"'
+    )
+    tree.drop_element(FULL_MANIFEST, "service", '".matter.MatterCommissioningService"')
+    tree.drop_element(FULL_MANIFEST, "service", "gms.metadata.ModuleDependencies")
+    # What is new for Thread, in the list of changes
+    tree.act_minimal(
+        f"{APP}/changelog/ChangelogViewModel.kt", "flavor = BuildConfig.FLAVOR,"
+    )
+    # Android Auto, and the sensors of the car. The sensor that says if the phone is
+    # connected to a car stays, that one needs no permission
+    tree.drop_lines(FULL_MANIFEST, '"com.google.android.gms.permission.CAR_', 3)
+    tree.drop_element(FULL_MANIFEST, "service", '".vehicle.HaCarAppService"')
+    tree.drop_element(FULL_MANIFEST, "meta-data", '"androidx.car.app.minCarApiLevel"')
+    tree.drop_element(
+        FULL_MANIFEST, "meta-data", '"com.google.android.gms.car.application"'
+    )
+    for file, text in (
+        (settings, '(BuildConfig.FLAVOR == "full" || isAutomotive)'),
+        (f"{APP}/sensors/CarSensorManager.kt", '&& BuildConfig.FLAVOR == "full")'),
+        (
+            f"{APP}/frontend/addto/FrontendEntityAddToManager.kt",
+            'BuildConfig.FLAVOR == "full"',
+        ),
+        (f"{APP}/launch/LaunchViewModel.kt", 'BuildConfig.FLAVOR == "full"'),
+        (f"{APP}/notifications/MessagingManager.kt", 'BuildConfig.FLAVOR == "full"'),
+    ):
+        tree.act_minimal(file, text)
+    for library in (
+        "sentry.android.core",
+        "play.services.wearable",
+        "wear.remote.interactions",
+        "play.services.home",
+        "play.services.threadnetwork",
+    ):
+        tree.drop_lines(
+            f"{GRADLE}/AndroidApplicationDependenciesConventionPlugin.kt",
+            f'"fullImplementation"(libs.{library})',
+            1,
+        )
+    build = "app/build.gradle.kts"
+    tree.drop_lines(build, '"fullImplementation"(libs.car.projected)', 1)
+    # The official list of locked versions has these libraries. Without this, the build
+    # stops because they are not there. The versions of the other ones stay the same
+    tree.sub(
+        build,
+        "aboutLibraries {\n",
+        "dependencyLocking {\n    lockMode = LockMode.LENIENT\n}\n\naboutLibraries {\n",
+    )
+
+
+def set_up_push(tree: Tree, values: dict) -> None:
+    """Choose how notifications arrive, push_url in pins.json decides it.
+
+    With a real address the official code stays as it is: Google wakes up the app,
+    with our own Firebase project. Without one, the app keeps a connection to the
+    server open, like the minimal flavor.
+    """
+    add_firebase(tree, values)
+    if values["push"]:
+        return
+    # Firebase does not start, and the app never asks Google for the address of this
+    # phone. So nothing goes to a project that is not ours, and the server gets no
+    # address for push.
+    tree.after(
+        FULL_MANIFEST,
+        "    <application\n"
+        '        android:name="io.homeassistant.companion.android.HomeAssistantApplication" >\n',
+        "        <provider\n"
+        '            android:name="com.google.firebase.provider.FirebaseInitProvider"\n'
+        '            tools:node="remove" />\n',
+    )
+    tree.sub(
+        f"{FULL_CODE}/FullApplicationModule.kt",
+        "FirebaseMessaging.getInstance().token.await()",
+        '""',
+    )
+    # The open connection is on from the start, and the settings say what happens
+    # without it
+    check = "BuildConfig.FLAVOR =="
+    tree.act_minimal(f"{APP}/settings/SettingViewModel.kt", check)
+    tree.act_minimal(f"{APP}/websocket/WebsocketManager.kt", check)
+    tree.act_minimal(
+        f"{APP}/settings/websocket/views/WebsocketSettingView.kt", check, 4
+    )
+    tree.act_minimal(
+        f"{APP}/ApplicationModule.kt",
+        "fun providesFcmSupport(): Boolean {\n        return BuildConfig.FLAVOR",
+    )
+    # How many notifications Google still passes on today
+    tree.act_minimal(
+        f"{APP}/settings/SettingsFragment.kt",
+        'if (BuildConfig.FLAVOR == "full") {\n'
+        '            findPreference<Preference>("notification_rate_limit")',
+    )
+
+
+def add_firebase(tree: Tree, values: dict) -> None:
+    """Give the build the file of a Firebase project, it does not work without one."""
+    app_id = values["application_id"]
+    if values["push"]:
+        text = FIREBASE.read_text("utf-8") if FIREBASE.is_file() else ""
+        if not re.search(rf'"package_name":\s*"{re.escape(app_id)}"', text):
+            tree.errors.append(
+                f"{FIREBASE.name}: push_url in pins.json is a real address. So put this "
+                f"file of our Firebase project next to pins.json, with the app {app_id}"
+            )
+    else:
+        # The official repository has an example, in which nothing is real
+        example = tree.root / ".github/mock-google-services.json"
+        if not example.is_file():
+            tree.errors.append(f"{example.name}: this file is gone")
+            return
+        clients = json.loads(example.read_text("utf-8"))
+        for client in clients["client"]:
+            client["client_info"]["android_client_info"]["package_name"] = app_id
+        del clients["client"][1:]
+        text = json.dumps(clients, indent=2) + "\n"
+    (tree.root / FULL / "google-services.json").write_text(text, encoding="utf-8")
+
+
+def guard_location(tree: Tree) -> None:
+    """Do not offer the location on a phone without the services of Google.
+
+    The official app does not crash there. But it asks for the location and never
+    sends it, and Google's library shows a notification that the app does not run.
+    """
+    check = (
+        "com.google.android.gms.common.GoogleApiAvailability.getInstance()\n"
+        "            .isGooglePlayServicesAvailable({}) ==\n"
+        "            com.google.android.gms.common.ConnectionResult.SUCCESS"
+    )
+    # The first start
+    tree.sub(
+        f"{APP}/ApplicationModule.kt",
+        "fun providesLocationTrackingSupport(): Boolean {\n"
+        '        return BuildConfig.FLAVOR == "full"',
+        "fun providesLocationTrackingSupport(@ApplicationContext context: Context): Boolean {\n"
+        f"        return {check.format('context')}",
+    )
+    # The list of sensors
+    check = check.format("applicationContext")
+    tree.after(
+        f"{FULL_CODE}/sensors/LocationSensorManager.kt",
+        "        get() = commonR.string.sensor_name_location\n",
+        f"\n    override fun hasSensor(): Boolean {{\n        return {check}\n    }}\n",
+    )
+    tree.sub(
+        f"{FULL_CODE}/sensors/ActivitySensorManager.kt",
+        "return !applicationContext.isAutomotive()",
+        f"return !applicationContext.isAutomotive() &&\n            {check}",
+    )
+    # The address of the place where the phone is
+    tree.sub(
+        f"{APP}/sensors/GeocodeSensorManager.kt",
+        "return Geocoder.isPresent()",
+        f"return Geocoder.isPresent() &&\n            {check}",
+    )
+
+
+def keep_location_on(tree: Tree) -> None:
+    """Turn the location on after the questions of Android, and not only before.
+
+    Each question pauses the app, and then it turns off every sensor that has no
+    permission yet. So after a yes to everything, the location was off, and nobody
+    saw that. This is a mistake in the official app, it can go when they fix it.
+    """
+    tree.sub(
+        f"{APP}/onboarding/locationsharing/LocationSharingScreen.kt",
+        "        onPermissionResult = {\n",
+        "        onPermissionResult = { allowed ->\n"
+        "            onLocationSharingResponse(allowed)\n",
+    )
+
+
+def turn_off_history(tree: Tree) -> None:
+    """Only keep a list of the places where the phone was when the user asks for it.
+
+    The official app keeps them for two days, to look for problems. But nobody is told
+    that, and Android can copy the list to the Google account with its backup.
+    """
+    tree.sub(
+        f"{COMMON}/common/data/prefs/PrefsRepositoryImpl.kt",
+        "return !localStorage().getBoolean(PREF_LOCATION_HISTORY_DISABLED)",
+        "return localStorage().getBooleanOrNull(PREF_LOCATION_HISTORY_DISABLED) == false",
     )
 
 
@@ -410,6 +655,11 @@ def main(root: str) -> None:
     set_identity(tree, values)
     set_addresses(tree, values)
     clean_manifest(tree)
+    leave_out_parts(tree)
+    set_up_push(tree, values)
+    guard_location(tree)
+    keep_location_on(tree)
+    turn_off_history(tree)
     set_brand(tree, values)
     set_colors(tree)  # After set_brand(), that gives one blue the teal of the logo
     add_files(tree, values)

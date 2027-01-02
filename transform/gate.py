@@ -27,7 +27,7 @@ import texts
 # Links to Home Assistant, its chat and its repositories
 _THEIR_LINK = re.compile(
     r"(?i)home-?assistant\.io(?!\w)|openhomefoundation|nabucasa|discord\.(?:com|gg)"
-    r"|github\.com/(?:home-assistant|NabuCasa)|apps/testing/"
+    r"|github\.com/(?:home-assistant|NabuCasa)|apps/testing/|\?id=io\.homeassistant"
 )
 # The ones that may stay. A link that fits none of these is a finding.
 ALLOWED_LINKS = {
@@ -78,6 +78,7 @@ ALLOWED_NAMES = {
         " from Home Assistant, not resolved.",
         " was removed from Home Assistant",
         "Error receiving zones from Home Assistant",
+        "Event sent to Home Assistant",
         "Event successfully sent to Home Assistant",
         "Get zones from Home Assistant for listing zones",
         "Issue sending event to Home Assistant",
@@ -85,6 +86,7 @@ ALLOWED_NAMES = {
         "Sending action call to Home Assistant",
         "Unable to load actions from Home Assistant",
         "Unable to send event data to Home Assistant",
+        "Unable to send event to Home Assistant",
         "Unable to send tag to Home Assistant.",
     ),
 }
@@ -113,7 +115,44 @@ PERMISSIONS = {
     """.split()
 } | {
     "com.android.alarm.permission.SET_ALARM",
+    # For Firebase, also as long as it does not start
+    "com.google.android.c2dm.permission.RECEIVE",
     "com.google.android.gms.permission.ACTIVITY_RECOGNITION",
+}
+# Every library that is only in the full flavor. Most of Google's are not open source
+LIBRARIES = {
+    "firebase.bom",
+    "firebase.messaging",
+    "kotlinx.coroutines.play.services",
+    "media3.datasource.cronet",
+    "play.services.location",
+}
+# Libraries that must not be in the app, by the start of their names in the code
+_UNWANTED = {
+    "crash reports or statistics": (
+        r"io\.sentry|com\.google\.firebase\.crashlytics"
+        r"|com\.google\.android\.gms\.measurement"
+    ),
+    "the official app on a watch": r"androidx\.wear|com\.google\.android\.gms\.wearable",
+    "Matter or Thread": (r"com\.google\.android\.gms\.(?:home|threadnetwork)"),
+}
+# The files that may ask if this is the full flavor. We do not want everything that
+# the full one has, so a new file needs a decision.
+FLAVOR_CHECKS = {
+    "Shows the history of the location": {"DeveloperSettingsFragment.kt"},
+    "Only the name of a message on an NFC tag": {"NFCUtil.kt"},
+    "Screens for a car, nothing opens them": {
+        "DomainListScreen.kt",
+        "MainVehicleScreen.kt",
+    },
+}
+# These too, but only when Google passes notifications on
+_PUSH_CHECKS = {
+    "ApplicationModule.kt",
+    "SettingViewModel.kt",
+    "SettingsFragment.kt",
+    "WebsocketManager.kt",
+    "WebsocketSettingView.kt",
 }
 
 
@@ -213,12 +252,21 @@ def check_manifest(elements: list, app_id: str) -> Iterator[str]:
             yield "a link filter asks a website for proof, and that only knows the official app"
         if "home-assistant.io" in host and values.get("pathPrefix") != "/tag/":
             yield f"opens links to {host}{values.get('pathPrefix', '')}"
-        if re.search(r"androidx\.health|permission\.health|HEALTH_PERMISSIONS", name):
-            yield f"health data: <{tag}> {name}"
-        if re.search(r"gms\.car\b|car\.app\.(?!connection\.)|HaCarAppService", name):
-            yield f"Android Auto: <{tag}> {name}"
-        if "sentry" in name.lower():
-            yield f"crash reports: <{tag}> {name}"
+        for what, pattern in (
+            (
+                "health data",
+                r"androidx\.health|permission\.health|HEALTH_PERMISSIONS|healthdata",
+            ),
+            (
+                "Android Auto",
+                r"gms\.car\b|car\.app\.(?!connection\.)|HaCarAppService|permission\.CAR_",
+            ),
+            ("crash reports", r"(?i)sentry"),
+            ("a watch", r"(?i)wear"),
+            ("Matter", r"\.matter\.|gms\.home\b|gms\.metadata\b"),
+        ):
+            if re.search(pattern, name or host):
+                yield f"{what}: <{tag}> {name or host}"
         for authority in filter(None, values.get("authorities", "").split(";")):
             if tag == "provider" and authority.startswith(OFFICIAL_ID):
                 yield f"clashes with the official app: {authority}, use {app_id}"
@@ -239,6 +287,24 @@ def check_addresses(strings: set[str], values: dict, *names: str) -> Iterator[st
             return
 
 
+def check_libraries(names: set[str]) -> Iterator[str]:
+    """Check the names of classes, such as a.b.C."""
+    for what, pattern in _UNWANTED.items():
+        library = re.compile(rf"(?:{pattern})\.")
+        if found := sorted(name for name in names if library.match(name)):
+            yield f"has a library for {what}: {found[0]}"
+
+
+def check_push(elements: list, push: bool) -> Iterator[str]:
+    """Check that Firebase only starts when there is an address for push."""
+    name = "com.google.firebase.provider.FirebaseInitProvider"
+    starts = ("provider", name) in {(tag, v.get("name")) for tag, v in elements}
+    if starts and not push:
+        yield "Firebase starts, but push_url in pins.json is a placeholder"
+    if push and not starts:
+        yield "Firebase does not start, and push_url in pins.json is a real address"
+
+
 # The source
 
 
@@ -247,6 +313,7 @@ _KOTLIN = re.compile(
     r'|"(?P<short>(?:\\.|\$\{[^}]*\}|[^"\\\n])*)"',
     re.DOTALL,
 )
+_XML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 def kotlin_strings(source: str) -> Iterator[str]:
@@ -264,12 +331,44 @@ def source_colors(source: str) -> set[str]:
 
 def source_manifest(text: str) -> list[tuple[str, dict[str, str]]]:
     """Return the elements of a manifest, without what the build removes."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    text = _XML_COMMENT.sub("", text)
     return [
         (match[1], dict(re.findall(r'(?:\w+:)?(\w+)="([^"]*)"', match[2])))
         for match in re.finditer(r"<([\w-]+)\s([^>]*)>", text)
         if 'tools:node="remove"' not in match[2]
     ]
+
+
+def check_flavor(root: Path, push: bool) -> Iterator[str]:
+    """Check what the full flavor has more than the minimal one."""
+    build = (
+        "app/build.gradle.kts",
+        "build-logic/convention/src/main/kotlin/"
+        "AndroidApplicationDependenciesConventionPlugin.kt",
+    )
+    found = {
+        name
+        for file in build
+        for name in re.findall(
+            r'\bfull\w+"?\((?:platform\()?(?:libs\.|")([\w.:-]+)',
+            (root / file).read_text("utf-8"),
+        )
+    }
+    for name in sorted(found - LIBRARIES):
+        yield f"new library in the full flavor: {name}"
+    for name in sorted(LIBRARIES - found):
+        yield f"library is gone, remove it from LIBRARIES: {name}"
+    allowed = set().union(*FLAVOR_CHECKS.values(), _PUSH_CHECKS if push else ())
+    imports = set()
+    for folder in images.ROOTS:
+        for file in sorted((root / folder).rglob("*.kt")):
+            code = file.read_text("utf-8")
+            imports.update(re.findall(r"^import ([\w.]+)", code, re.MULTILINE))
+            if "BuildConfig.FLAVOR" in code and file.name not in allowed:
+                yield f"{file.name} asks for the flavor, see FLAVOR_CHECKS"
+            if "FirebaseMessaging.getInstance" in code and not push:
+                yield f"{file.name} asks Google for an address for push"
+    yield from check_libraries(imports)
 
 
 def check_source(root: Path) -> Iterator[str]:
@@ -288,8 +387,12 @@ def check_source(root: Path) -> Iterator[str]:
         for file in sorted((root / folder).rglob("*.kt")):
             strings.update(kotlin_strings(file.read_text("utf-8")))
         for file in sorted((root / folder).rglob("*.xml")):
+            code = _XML_COMMENT.sub("", file.read_text("utf-8"))
             if not file.parent.name.startswith("values"):
-                strings.update(re.findall(r'="([^"]+)"', file.read_text("utf-8")))
+                strings.update(re.findall(r'="([^"]+)"', code))
+            elif not file.is_relative_to(root / texts.RES):
+                # Texts in a place where texts.py does not look
+                strings.update(re.findall(r">([^<>]+)<", code))
         for file in sorted((root / folder).rglob("*")):
             if file.suffix in (".kt", ".xml"):
                 found_colors = source_colors(file.read_text("utf-8"))
@@ -297,7 +400,8 @@ def check_source(root: Path) -> Iterator[str]:
     print(f"found {len(found)} texts and {len(strings)} strings in the code")
     yield from check_code(strings)
     yield from check_images(images.find(root))
-    for folder in ("app/src/main", "common/src/main"):
+    yield from check_flavor(root, values["push"])
+    for folder in ("app/src/main", "app/src/full", "common/src/main"):
         file = root / folder / "AndroidManifest.xml"
         yield from check_manifest(
             source_manifest(file.read_text("utf-8")), values["application_id"]
@@ -350,7 +454,9 @@ def check_apk(file: Path, aapt2: str) -> Iterator[str]:
     values = pins.read()
     app = apk.Apk(file, aapt2)
     yield from check_badging(app.badging(), values)
-    yield from check_manifest(app.manifest(), values["application_id"])
+    manifest = app.manifest()
+    yield from check_manifest(manifest, values["application_id"])
+    yield from check_push(manifest, values["push"])
     known = texts.RENAME | texts.OWN.keys() | texts.KEEP
     found = {}
     licences = ""
@@ -374,8 +480,10 @@ def check_apk(file: Path, aapt2: str) -> Iterator[str]:
             other.update(images.binary_xml_strings(app.zip.read(name)))
     print(f"found {len(found)} texts and {len(strings)} strings in the code")
     yield from check_code(strings | other)
-    # This flavor does not ask for the limit, so a build can leave that one out
-    yield from check_addresses(strings, values, "push_url")
+    # In compiled code a class is called La/b/C;
+    classes = {text.lstrip("[") for text in strings if text.endswith(";")}
+    yield from check_libraries({name[1:-1].replace("/", ".") for name in classes})
+    yield from check_addresses(strings, values, "push_url", "rate_limit_url")
     yield from check_images(
         {
             name: app.zip.read(name)

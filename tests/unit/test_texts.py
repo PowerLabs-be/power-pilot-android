@@ -100,6 +100,20 @@ class RuleTest(unittest.TestCase):
 class DecisionsTest(unittest.TestCase):
     """The decisions in texts.json."""
 
+    def test_location(self) -> None:
+        """Before Android asks, we say that the location is also used in the background.
+
+        Google Play wants that, with these words.
+        """
+        for language, word in (
+            ("en", "even when the app is closed or not in use"),
+            ("nl", "ook als de app gesloten is of niet gebruikt wordt"),
+            ("fr", "même lorsque l'application est fermée ou n'est pas utilisée"),
+            ("de", "auch wenn die App geschlossen ist oder nicht verwendet wird"),
+        ):
+            with self.subTest(language):
+                self.assertIn(word, texts.OWN["location_sharing_content"][language])
+
     def test_lists(self) -> None:
         """Every text is in one list, and our own texts fit."""
         own = texts.OWN.keys()

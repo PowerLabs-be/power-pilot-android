@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import stat
 import struct
 import tempfile
@@ -11,7 +12,7 @@ import unittest
 from unittest import mock
 import zipfile
 
-import paths  # noqa: F401
+from paths import ROOT
 import apk
 import gate
 import images
@@ -21,6 +22,42 @@ import texts
 VALUES = pins.read()
 NAME = VALUES["name"]
 APP_ID = VALUES["application_id"]
+CODE = "app/src/main/kotlin/a"
+LIBRARIES = (
+    "build-logic/convention/src/main/kotlin/"
+    "AndroidApplicationDependenciesConventionPlugin.kt"
+)
+# The files that the gate always reads
+SOURCE = {
+    "app/src/main/AndroidManifest.xml": "",
+    "app/src/full/AndroidManifest.xml": "",
+    "common/src/main/AndroidManifest.xml": "",
+    "gradle.properties": "",
+    "app/build.gradle.kts": "",
+    LIBRARIES: "\n".join(
+        f'"fullImplementation"(platform(libs.{name}))'
+        if name.endswith("bom")
+        else f'"fullImplementation"(libs.{name})'
+        for name in gate.LIBRARIES
+    ),
+}
+
+
+def write_source(test: unittest.TestCase, files: dict[str, str]) -> Path:
+    """Write a source with some files, and return its folder."""
+    folder = tempfile.TemporaryDirectory()
+    test.addCleanup(folder.cleanup)
+    for name, text in (SOURCE | files).items():
+        file = Path(folder.name) / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+    return Path(folder.name)
+
+
+def check_source(root: Path) -> list[str]:
+    """Return what the gate finds in a source."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        return list(gate.check_source(root))
 
 
 def badging(**changes: str) -> str:
@@ -121,6 +158,7 @@ class CodeTest(unittest.TestCase):
             "https://home-assistant.io/android/other",
             "https://discord.gg/home-assistant",
             "https://github.com/home-assistant/android/issues",
+            "market://details?id=io.homeassistant.companion.android",
         ):
             with self.subTest(text):
                 self.assertEqual(len(list(gate.check_code({text}))), 1)
@@ -156,28 +194,28 @@ class CodeTest(unittest.TestCase):
 
     def test_colors_in_all_files(self) -> None:
         """The gate looks in the code, the values and the drawings."""
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        root = Path(folder.name)
         blue = {
             "app/src/main/kotlin/a/Theme.kt": "val a = Color(0xFF009AC7)",
+            "app/src/full/res/values/colors.xml": "<color>#0288D1</color>",
             "common/src/main/res/values-night/colors.xml": "<color>#192d36</color>",
             "webrtc/src/main/res/drawable/a.xml": '<path a:fillColor="#03A9F4"/>',
         }
-        for name, text in (
-            *blue.items(),
-            ("app/src/main/AndroidManifest.xml", ""),
-            ("common/src/main/AndroidManifest.xml", ""),
-            ("gradle.properties", ""),
-            ("wear/src/main/kotlin/Color.kt", "Color(0xFF03A9F4)"),
-        ):
-            file = root / name
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(text, encoding="utf-8")
-        with contextlib.redirect_stdout(io.StringIO()):
-            findings = list(gate.check_source(root))
+        other = {"wear/src/main/kotlin/Color.kt": "Color(0xFF03A9F4)"}
+        findings = check_source(write_source(self, blue | other))
         found = {text.split()[0] for text in findings if "has the blue" in text}
         self.assertEqual(found, blue.keys())
+
+    def test_texts_in_other_places(self) -> None:
+        """A text with the old name in a file that texts.py does not read."""
+        root = write_source(
+            self,
+            {
+                "app/src/full/res/values/strings.xml": "<resources><!-- Nabu -->\n"
+                '<string name="a">Home Assistant app</string></resources>',
+            },
+        )
+        found = [text for text in check_source(root) if "name in the code" in text]
+        self.assertEqual(found, ["name in the code: 'Home Assistant app'"])
 
     def test_addresses(self) -> None:
         """Notifications go to our address and never to the official one."""
@@ -188,6 +226,83 @@ class CodeTest(unittest.TestCase):
             with self.subTest(text):
                 findings = list(gate.check_addresses(ours | {text}, VALUES, "push_url"))
                 self.assertEqual(len(findings), 1)
+
+
+class FlavorTest(unittest.TestCase):
+    """What the full flavor brings."""
+
+    def check(self, files: dict[str, str], *, push: bool = False) -> list[str]:
+        """Return what the gate finds."""
+        return list(gate.check_flavor(write_source(self, files), push))
+
+    def test_good(self) -> None:
+        """The libraries in the list, and the places that we know."""
+        files = {f"{CODE}/NFCUtil.kt": "val a = BuildConfig.FLAVOR"}
+        self.assertEqual(self.check(files), [])
+
+    def test_libraries(self) -> None:
+        """A new one, and one that is gone."""
+        for line, name in (
+            ('"fullImplementation"(libs.sentry.android.core)', "sentry.android.core"),
+            ("fullImplementation(libs.sentry.android.core)", "sentry.android.core"),
+            ('"fullImplementation"("a.b:c-d:8.0.0")', "a.b:c-d:8.0.0"),
+        ):
+            for file in ("app/build.gradle.kts", LIBRARIES):
+                with self.subTest(line, file=file):
+                    self.assertEqual(
+                        self.check({file: SOURCE[file] + "\n" + line}),
+                        [f"new library in the full flavor: {name}"],
+                    )
+        text = SOURCE[LIBRARIES].replace("libs.play.services.location", "libs.stays")
+        self.assertEqual(
+            self.check({LIBRARIES: text}),
+            [
+                "new library in the full flavor: stays",
+                "library is gone, remove it from LIBRARIES: play.services.location",
+            ],
+        )
+
+    def test_new_place(self) -> None:
+        """A new place that asks for the flavor, or that uses a library."""
+        for line, finding in (
+            ("if (BuildConfig.FLAVOR == x)", "New.kt asks for the flavor"),
+            ("FirebaseMessaging.getInstance()", "New.kt asks Google for an address"),
+            ("import io.sentry.Sentry", "statistics: io.sentry.Sentry"),
+            ("import com.google.firebase.crashlytics.A", "for crash reports or stat"),
+            ("import androidx.wear.a.B", "the official app on a watch: androidx.wear"),
+            ("import com.google.android.gms.wearable.A", "the official app on a watch"),
+            (
+                "import com.google.android.gms.home.matter.A",
+                "for Matter or Thread: com",
+            ),
+            ("import com.google.android.gms.threadnetwork.A", "for Matter or Thread"),
+        ):
+            for folder in (CODE, "app/src/full/kotlin/a"):
+                with self.subTest(line, folder=folder):
+                    (found,) = self.check({f"{folder}/New.kt": f"package a\n{line}\n"})
+                    self.assertIn(finding, found)
+
+    def test_push(self) -> None:
+        """Some places may ask for the flavor, but only with a real address for push."""
+        files = {
+            f"{CODE}/WebsocketManager.kt": "if (BuildConfig.FLAVOR == x)",
+            f"{CODE}/Token.kt": "FirebaseMessaging.getInstance()",
+        }
+        self.assertEqual(self.check(files, push=True), [])
+        self.assertEqual(len(self.check(files)), 2)
+        self.assertEqual(
+            len(self.check({f"{CODE}/New.kt": "BuildConfig.FLAVOR"}, push=True)), 1
+        )
+
+    def test_same_flavor_everywhere(self) -> None:
+        """The workflow builds the flavor that the images and the gate look at."""
+        workflow = (ROOT / ".github/workflows/build.yml").read_text("utf-8")
+        for flavor in ("Full", "full/release/app-full"):
+            self.assertRegex(
+                workflow, rf"assemble{flavor}Release|/{flavor}-release.apk"
+            )
+        flavors = [name for name in images.ROOTS if re.search("full|minimal", name)]
+        self.assertEqual(flavors, ["app/src/full"])
 
 
 class ManifestTest(unittest.TestCase):
@@ -201,9 +316,11 @@ class ManifestTest(unittest.TestCase):
             <provider android:authorities="{APP_ID}.provider" />
             <!-- <data android:host="my.home-assistant.io" /> -->
             <service android:name="androidx.health.X" tools:node="remove" />
+            <service android:name="com.google.firebase.messaging.A" />
+            <action android:name="androidx.car.app.connection.action.A" />
         """
         elements = gate.source_manifest(source)
-        self.assertEqual(len(elements), 3)
+        self.assertEqual(len(elements), 5)
         self.assertEqual(list(gate.check_manifest(elements, APP_ID)), [])
 
     def test_wrong(self) -> None:
@@ -224,6 +341,17 @@ class ManifestTest(unittest.TestCase):
             ("service", {"name": "androidx.health.platform.X"}, "health"),
             ("meta-data", {"name": "com.google.android.gms.car.application"}, "Auto"),
             ("action", {"name": "androidx.car.app.CarAppService"}, "Auto"),
+            (
+                "uses-permission",
+                {"name": "com.google.android.gms.permission.CAR_FUEL"},
+                "Auto",
+            ),
+            ("package", {"name": "com.google.android.apps.healthdata"}, "health"),
+            ("data", {"host": "wear-phone-signin"}, "a watch: <data> wear-phone"),
+            ("service", {"name": ".onboarding.WearOnboardingListener"}, "a watch"),
+            ("action", {"name": "com.google.android.gms.wearable.X"}, "a watch"),
+            ("activity", {"name": ".matter.MatterCommissioningActivity"}, "Matter"),
+            ("action", {"name": "com.google.android.gms.home.matter.X"}, "Matter"),
             ("meta-data", {"name": "io.sentry.dsn"}, "crash reports"),
             ("provider", {"authorities": f"{gate.OFFICIAL_ID}.provider"}, "clashes"),
             ("application", {"debuggable": "true"}, "debug build"),
@@ -231,6 +359,17 @@ class ManifestTest(unittest.TestCase):
             with self.subTest(finding, values=values):
                 (found,) = gate.check_manifest([(tag, values)], APP_ID)
                 self.assertIn(finding, found)
+
+    def test_push(self) -> None:
+        """Firebase starts with a real address for push, and only then."""
+        name = "com.google.firebase.provider.FirebaseInitProvider"
+        starts = [("provider", {"name": name})]
+        self.assertEqual(list(gate.check_push([], False)), [])
+        self.assertEqual(list(gate.check_push(starts, True)), [])
+        (found,) = gate.check_push(starts, False)
+        self.assertIn("Firebase starts, but", found)
+        (found,) = gate.check_push([], True)
+        self.assertIn("Firebase does not start", found)
 
 
 class AppTest(unittest.TestCase):
@@ -364,6 +503,25 @@ class ApkTest(unittest.TestCase):
             [text for text in findings if "has the blue" in text],
             [f"{name} still has the blue of Home Assistant: 03A9F4" for name in files],
         )
+
+    def test_libraries(self) -> None:
+        """A library is found by its classes in the finished app."""
+        for name in (
+            "Lio/sentry/Sentry;",
+            "Lcom/google/firebase/crashlytics/FirebaseCrashlytics;",
+            "Lcom/google/android/gms/measurement/AppMeasurement;",
+            "[Lcom/google/android/gms/wearable/Node;",
+            "Lcom/google/android/gms/home/matter/Matter;",
+            "Landroidx/wear/remote/interactions/RemoteActivityHelper;",
+        ):
+            with self.subTest(name):
+                code = dex(name, "Lcom/google/android/gms/location/A;")
+                app = self.app(output=badging(), **{"classes3.dex": code})
+                with contextlib.redirect_stdout(io.StringIO()):
+                    findings = list(gate.check_apk(app.path, app.aapt2))
+                found = [text for text in findings if "has a library for" in text]
+                self.assertEqual(len(found), 1)
+                self.assertIn(name.strip("[L;").replace("/", "."), found[0])
 
     def test_certificates(self) -> None:
         """Both kinds of signature, next to other data."""

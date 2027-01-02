@@ -523,6 +523,21 @@ def guard_location(tree: Tree) -> None:
     )
 
 
+def keep_location_on(tree: Tree) -> None:
+    """Turn the location on after the questions of Android, and not only before.
+
+    Each question pauses the app, and then it turns off every sensor that has no
+    permission yet. So after a yes to everything, the location was off, and nobody
+    saw that. This is a mistake in the official app, it can go when they fix it.
+    """
+    tree.sub(
+        f"{APP}/onboarding/locationsharing/LocationSharingScreen.kt",
+        "        onPermissionResult = {\n",
+        "        onPermissionResult = { allowed ->\n"
+        "            onLocationSharingResponse(allowed)\n",
+    )
+
+
 def turn_off_history(tree: Tree) -> None:
     """Only keep a list of the places where the phone was when the user asks for it.
 
@@ -643,6 +658,7 @@ def main(root: str) -> None:
     leave_out_parts(tree)
     set_up_push(tree, values)
     guard_location(tree)
+    keep_location_on(tree)
     turn_off_history(tree)
     set_brand(tree, values)
     set_colors(tree)  # After set_brand(), that gives one blue the teal of the logo

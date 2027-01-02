@@ -122,6 +122,13 @@ FLAVOR = {
 """,
     f"{apply.FULL_CODE}/sensors/ActivitySensorManager.kt": "return !applicationContext.isAutomotive()",
     f"{apply.APP}/sensors/GeocodeSensorManager.kt": "return Geocoder.isPresent()",
+    f"{apply.APP}/onboarding/locationsharing/LocationSharingScreen.kt": """
+    val permissions = rememberLocationPermission(
+        onPermissionResult = {
+            onGoToNextScreen()
+        },
+    )
+""",
     f"{apply.COMMON}/common/data/prefs/PrefsRepositoryImpl.kt": """
     override suspend fun isLocationHistoryEnabled(): Boolean {
         return !localStorage().getBoolean(PREF_LOCATION_HISTORY_DISABLED)
@@ -294,6 +301,7 @@ class FlavorTest(unittest.TestCase):
         apply.leave_out_parts(tree)
         apply.set_up_push(tree, pins.read() | {"push": push})
         apply.guard_location(tree)
+        apply.keep_location_on(tree)
         apply.turn_off_history(tree)
         return tree
 
@@ -414,6 +422,15 @@ class FlavorTest(unittest.TestCase):
                 self.assertEqual(files[name].count("isGooglePlayServicesAvailable"), 1)
                 self.assertIn(f"Available({context}) ==\n", files[name])
 
+    def test_location_stays_on(self) -> None:
+        """The answer to the questions of Android decides it, before the next screen."""
+        files = self.read(self.edit(FLAVOR | PARTS | EMPTY))
+        screen = f"{apply.APP}/onboarding/locationsharing/LocationSharingScreen.kt"
+        self.assertRegex(
+            files[screen],
+            r"Result = \{ allowed ->\s+onLocationSharingResponse\(allowed\)\s+onGoTo",
+        )
+
     def test_history(self) -> None:
         """The history of the location is only on after the user turned it on."""
         files = self.read(self.edit(FLAVOR | PARTS | EMPTY))
@@ -429,7 +446,7 @@ class FlavorTest(unittest.TestCase):
             r'android:name="(?!\.?(?:location\.)?stays)[^"]+"|BuildConfig\.FLAVOR'
             r"|libs\.(?!stays)|aboutLibraries|FirebaseMessaging|sensor_name_location"
             r"|isAutomotive\(\)|provides\w+|notification_rate_limit"
-            r"|Geocoder|PREF_LOCATION_HISTORY_DISABLED"
+            r"|Geocoder|onPermissionResult|PREF_LOCATION_HISTORY_DISABLED"
         )
         count = 0
         for name, text in FLAVOR.items():
